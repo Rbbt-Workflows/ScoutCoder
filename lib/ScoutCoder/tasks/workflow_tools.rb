@@ -80,7 +80,7 @@ module ScoutCoder
     end
   end
 
-  input :workflow, :string, 'Workflow name to inspect'
+  input :workflow, :string, 'Workflow name to inspect', nil, required: true
   task :list_tasks => :json do |workflow|
     wf = managed_workflow(workflow)
     wf.tasks.sort_by { |name, _task| name.to_s }.map do |name, definition|
