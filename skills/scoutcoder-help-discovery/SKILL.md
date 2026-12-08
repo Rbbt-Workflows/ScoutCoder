@@ -21,6 +21,7 @@ code are separate skills (`scoutcoder-entity-authoring`,
 | You know the repo but not the document | `help_list_repo_documents` then `help_get_repo_document` |
 | You do not know which repo holds the topic | `help_list_repos` first; the fixed repo list plus installed workflows is the search space |
 | You need another workflow's overview | `help_workflow` (loads its `workflow.md`/`README.md`) or `help_list_workflows` |
+| You need a workflow's task surface — names, or one known task's contract | `list_tasks` with `workflow:`; `compact: true` for names-only, `task_prefix:` to filter. `task_inputs` is the normal next step for a known task |
 | Deterministic tasks cannot localize the topic | `help_overview` — model-generated guide, one model call over the fixed repo set; LAST resort, not a first move |
 
 Cheap-first rule: list → fetch one document → only escalate to
@@ -44,6 +45,15 @@ lookup sources and repo resolution" — do not restate it here.
   deterministic loop failed, and say so in the report when you do.
 - The result is the evidence: cite the repo, document identifier and the
   fetched text (job path), not a paraphrase.
+- A workflow inventory describes ONE discovery context: it establishes
+  that a task is discoverable where you listed it — not that the workflow
+  is installed in every process, that you may edit its source, or that a
+  consumer interface is exposed. Concretely: a workflow loaded in
+  ScoutCoder's process is listable through `help_workflow`/`list_tasks`;
+  ScoutCoder's own `debug_task` is editable because this checkout is the
+  current writable project; whether a given consumer agent can actually
+  call a task is decided by that consumer's tooling configuration — never
+  inferred from a listing.
 - Cross-check anything load-bearing: documentation describes the intended
   contract; when behavior matters, verify with a small representative run.
 
@@ -60,6 +70,8 @@ Full convention: [doc/user/Documentation.md](../../doc/user/Documentation.md).
 - Calling `help_overview` as the first step (cost, and it may still miss).
 - Guessing a document identifier instead of listing first.
 - Transcribing fetched docs into chat instead of citing the job/document.
+- Inferring what a consumer can call from a workflow inventory — exposure
+  is decided by that consumer's configuration.
 - Assuming help docs prove runtime behavior — they document contracts.
 
 ## Going deeper

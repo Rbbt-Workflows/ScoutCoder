@@ -8,15 +8,31 @@ module ScoutCoder
     # -------------------------------------------------------------------
     # Round 7: `entity` — Scout entity module files, one file per entity.
     #   tmp     -> <checkout>/share/entities                    LiveWorkflow authoring drafts
-    #   project -> <checkout>/lib/<workflow>/entity            promoted files (NOT loaded by workflow.rb yet)
+    #   project -> <checkout>/lib/<workflow>/entity            promoted copies (NOT auto-loaded: the
+    #   owning workflow's loader must wire them explicitly — see the kind description)
     # One file per full constant path, e.g. share/entities/AGS::Gene.rb.
     # Entity names are CamelCase (canonical; e.g. DemoWidget); legacy
     # snake_case names (e.g. demo_widget) are accepted with a warning.
     # -------------------------------------------------------------------
   PATH_KIND_ENTITY_DEFINITION = {
       'description' =>
-        "Scout entity module files for #{target_workflow_name} (drafts in share/entities, " \
-        "promoted copies in lib/#{target_workflow_name}/entity/<entity>.rb). " \
+        "Scout entity module files for #{target_workflow_name}. Drafts live in share/entities and are " \
+        "loaded automatically by the OWNING workflow's LiveWorkflow share load (authoring surface). " \
+        "Promoted copies live in lib/#{target_workflow_name}/entity/<entity>.rb — a DISTINCT purpose: " \
+        'a promoted file is NOT loaded automatically. After promotion the next required action is to ' \
+        "include it in the OWNING workflow's loader using that workflow's established wiring " \
+        "convention (ScoutCoder's own workflow.rb explicit require_relative lines are the in-repo " \
+        'example). When promoting related definitions: defer intermediate reloads (defer_reload on ' \
+        'each promote), make the entity available before any dependent property, wire the loader ' \
+        'explicitly, then reload exactly once. promotion_status: succeeded means the move AND the ' \
+        'reload succeeded in the promoting process — it is NOT a fresh-process or ' \
+        'downstream-consumer guarantee: a downstream consumer must resolve and execute after reload ' \
+        'in its own runtime. Verification levels differ: path_validate is static analysis (no ' \
+        'execution); path_smoke checks construction, registration and accessors in a fresh child (no ' \
+        'property-result execution); path_run executes in a fresh child process under caller ' \
+        'authority; the native debug_task may replay persisted jobs (clean: true recomputes but is ' \
+        'not a fresh OS process). Reload is root-scoped, process-local cache invalidation — no ' \
+        'cross-process propagation, no distributed invalidator, no global Step updates. ' \
         'Virtual paths are relative to the kind root: an entity name such as DemoWidget or AGS::Gene ' \
         "(CamelCase is canonical; legacy snake_case such as demo_widget is accepted with a " \
         "warning), no .rb suffix and no physical prefix (share/entities/, lib/#{target_workflow_name}/entity/); " \

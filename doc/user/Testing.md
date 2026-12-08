@@ -9,7 +9,7 @@ Choose the runner by what you are trying to establish:
   `test_file` kind, including directory or suite scopes.
 - Use `path_run` with `kind: "probe"` for an unsandboxed one-off
   Scout-framework investigation snippet managed by the `probe` kind.
-- Use `run_task` to exercise a workflow task directly through the normal
+- Use `debug_task` to exercise a workflow task directly through the normal
   Scout job system. It is a behavior probe, not a substitute for an
   assertion-based test.
 - Use `job_info` and `job_status` to inspect an existing job without
@@ -113,16 +113,16 @@ engine-level semantics in scout-ai `doc/developer/Sandbox.md` § "1. Is
 this tool sandboxed?" and `doc/developer/PathEngine.md` § "8. Callback
 contract and trust boundary".
 
-`run_task` executes a normal Scout workflow job. Use it to test task
+`debug_task` executes a normal Scout workflow job. Use it to test task
 behavior through Scout's standard execution path, not to try to perform
 arbitrary file operations through a file-oriented tool. Do not assume
-`run_task` is OS-sandboxed unless a separate runtime boundary explicitly
-establishes that. `run_task` returns whether a result was replayed; pass
+`debug_task` is OS-sandboxed unless a separate runtime boundary explicitly
+establishes that. `debug_task` returns whether a result was replayed; pass
 `clean: true` when the addressed job must be recomputed.
 
 The distinction can avoid misleading sandbox-related failures: a test that
 needs ordinary workflow loading or runtime behavior should be run by
-`path_run` (`kind: "test_file"`) or a normal workflow job by `run_task`,
+`path_run` (`kind: "test_file"`) or a normal workflow job by `debug_task`,
 rather than being
 coupled to Path Engine read/write operations. Timeouts and output capture
 are operational controls, not process isolation. Only execute trusted code
@@ -134,7 +134,7 @@ sufficient evidence of correctness.
 
 ## Running a task directly
 
-`run_task` takes `workflow`, `task`, JSON text in `inputs` (default `{}`),
+`debug_task` takes `workflow`, `task`, JSON text in `inputs` (default `{}`),
 and `clean` (default `false`). It executes synchronously and returns
 status, output, job path, replay status, and captured error. Inspect inputs
 and dependencies before execution when the task contract is not obvious:
@@ -145,7 +145,7 @@ ScoutCoder.job(:task_inputs, nil,
   task: 'read'
 ).run
 
-ScoutCoder.job(:run_task,
+ScoutCoder.job(:debug_task,
   workflow: 'Workspace',
   task: 'read',
   inputs: '{"path":"README.md"}',
@@ -160,7 +160,7 @@ which older examples cited, is deprecated.)
 Use `job_info` or `job_status` when you already know the workflow, task,
 and inputs for an existing job and only need to inspect it.
 
-**Where job outputs land.** `run_task` jobs persist under the checkout's
+**Where job outputs land.** `debug_task` jobs persist under the checkout's
 `var/jobs/<Workflow>/<task>/<id>/` (relative to the project root of the
 workflow that ran the job); the result receipt returns the job path, its
 short path, and the replay status. Inspect without re-running via

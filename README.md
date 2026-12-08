@@ -22,10 +22,12 @@ Its capabilities fall into two groups:
    validate them (`path_validate`, `path_smoke`), run their tests and
    probes in fresh processes through the single `path_run` operation
    (`kind: "test_file"` for test files, `kind: "probe"` for probes);
-   debug tasks from installed workflows (`debug_task`); and
-   inspect or document the resulting jobs (`job_info`, `job_status`,
-   `document_task`, `reload_workflow`, `list_tasks`, `task_inputs`,
-   `task_dependencies`, `task_code`, `list_entities`).
+   debug tasks from installed workflows (`debug_task`); survey an
+   installed workflow's task surface (`list_tasks`, with compact or
+   prefix-filtered name listings, `task_inputs` for one task's declared
+   contract, `task_dependencies`, `task_code`); and inspect or document
+   the resulting jobs (`job_info`, `job_status`, `document_task`,
+   `reload_workflow`, `list_entities`).
 
 Quick start:
 

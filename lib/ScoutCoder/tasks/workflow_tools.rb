@@ -35,24 +35,72 @@ module ScoutCoder
     Workflow.require_workflow(workflow.to_s)
   end
 
+  # Bounded wrapper around managed_workflow: keeps the resolution order in
+  # managed_workflow intact, but turns resolution failures into a concise
+  # ParameterException naming the workflow, so callers never see a raw or
+  # unbounded engine error for a missing or unavailable workflow.
+  helper :bounded_workflow do |workflow|
+    raise ParameterException, 'workflow is required' if workflow.nil? || workflow.to_s.strip.empty?
+    begin
+      managed_workflow(workflow)
+    rescue ScoutException, RuntimeError => error
+      message = error.message.to_s
+      message = "#{message[0, 200]}..." if message.length > 200
+      raise ParameterException, "Workflow '#{workflow}' is not available to ScoutCoder: #{message}. Known workflows are already-loaded ones, an existing workflow file or directory path, or tmp/workflows/<name> under the project root."
+    end
+  end
+
   helper :managed_task do |workflow, task|
-    wf = managed_workflow(workflow)
+    wf = bounded_workflow(workflow)
     name = task.to_s
     raise ParameterException, 'task is required' if name.strip.empty?
-    raise ParameterException, "Task '#{name}' not found in workflow '#{workflow}'. Available: #{wf.tasks.keys.sort_by(&:to_s).join(', ')}" unless wf.tasks.include?(name.to_sym)
+    unless wf.tasks.include?(name.to_sym)
+      available = wf.tasks.keys.sort_by(&:to_s).collect(&:to_s)
+      excerpt = available.first(10).join(', ')
+      excerpt = "#{excerpt}, ... (#{available.length} tasks total)" if available.length > 10
+      raise ParameterException, "Task '#{name}' not found in workflow '#{workflow}'. Tasks: #{excerpt}. Use list_tasks with compact: true or task_prefix to enumerate them."
+    end
     [wf, wf.tasks[name.to_sym]]
   end
 
   helper :managed_inputs do |inputs|
-    parsed = inputs.is_a?(String) ? JSON.parse(inputs) : (inputs || {})
-    raise ParameterException, 'inputs must be a JSON object' unless parsed.is_a?(Hash)
-    parsed.each_with_object({}) { |(key, value), result| result[key.to_sym] = value }
+    if inputs.nil?
+      {}
+    elsif String === inputs
+      begin
+        parsed = JSON.parse(inputs)
+      rescue JSON::ParserError => error
+        raise ParameterException, "inputs is not valid JSON (#{error.message.to_s[0, 120]}). Pass a JSON object string mapping task input names to values, e.g. {\"input_name\": \"value\"}."
+      end
+      raise ParameterException, "inputs must be a JSON object mapping task input names to values, e.g. {\"input_name\": \"value\"}; got #{parsed.class} instead" unless Hash === parsed
+      parsed.each_with_object({}) { |(key, value), result| result[key.to_sym] = value }
+    elsif Hash === inputs
+      inputs.each_with_object({}) { |(key, value), result| result[key.to_sym] = value }
+    else
+      raise ParameterException, "inputs must be a JSON object string or a Hash mapping task input names to values; got #{inputs.class} instead"
+    end
   end
 
   helper :describe_task_input do |input|
     name, type, description, default, options = input
-    { name: name.to_s, type: type.to_s, description: description.to_s,
-      default: default, required: !!(options && options[:required]) }
+    info = { name: name.to_s, type: type.to_s, description: description.to_s,
+             default: default, required: !!(Hash === options && options[:required]) }
+    choices = declared_select_options(type, options)
+    info[:select_options] = choices unless choices.nil?
+    info
+  end
+
+  # Declared enum choices for :select inputs. The fifth element of an input
+  # tuple holds either an options Hash (with :select_options) or the literal
+  # choices Array when declared positionally:
+  #   input :mode, :select, 'pick one', nil, %w[fast slow]
+  helper :declared_select_options do |type, options|
+    return nil unless type.to_s == 'select'
+    if Hash === options
+      options[:select_options]
+    elsif Array === options
+      options
+    end
   end
 
   helper :task_source_location do |callable|
@@ -80,20 +128,69 @@ module ScoutCoder
     end
   end
 
+
+  # Bounded pre-job validation against the task's own declared contract (the
+  # same input tuples describe_task_input reports): required inputs must be
+  # provided, provided names must be declared, and declared select choices
+  # must be respected. Raises ParameterException before any target job is
+  # built; the engine itself only checks required-input presence.
+  helper :check_task_inputs do |definition, task, provided|
+    declared = {}
+    (definition.recursive_inputs || []).each { |input| declared[input.first.to_s] = describe_task_input(input) }
+    (definition.inputs || []).each { |input| declared[input.first.to_s] = describe_task_input(input) }
+    # The engine accepts a value under the task's own name to name the job.
+    declared[task.to_s] ||= describe_task_input([task, :string, 'job name', nil, nil])
+
+    missing = declared.values.select { |info| info[:required] && provided[info[:name].to_sym].nil? }
+    unless missing.empty?
+      names = missing.collect { |info| "'#{info[:name]}'" }.join(', ')
+      raise ParameterException, "Missing required input#{missing.length > 1 ? 's' : ''} #{names} for task '#{task}'"
+    end
+
+    unknown = provided.keys.collect(&:to_s).reject { |key| declared.key?(key) }
+    unless unknown.empty?
+      known = declared.keys.sort
+      excerpt = known.first(10).join(', ')
+      excerpt = "#{excerpt}, ... (#{known.length} declared total)" if known.length > 10
+      raise ParameterException, "Unknown input#{unknown.length > 1 ? 's' : ''} #{unknown.collect { |key| "'#{key}'" }.join(', ')} for task '#{task}'. Declared inputs: #{excerpt}"
+    end
+
+    provided.each do |key, value|
+      info = declared[key.to_s]
+      next unless info
+      choices = info[:select_options]
+      next unless Array === choices && !choices.empty?
+      next if choices.any? { |choice| choice.to_s == value.to_s }
+      excerpt = choices.first(10).collect { |choice| "'#{choice}'" }.join(', ')
+      excerpt = "#{excerpt}, ..." if choices.length > 10
+      raise ParameterException, "Invalid value '#{value}' for select input '#{info[:name]}' of task '#{task}'. Valid choices: #{excerpt}"
+    end
+  end
+
   input :workflow, :string, 'Workflow name to inspect', nil, required: true
-  task :list_tasks => :json do |workflow|
-    wf = managed_workflow(workflow)
-    wf.tasks.sort_by { |name, _task| name.to_s }.map do |name, definition|
-      dependencies = task_dependency_metadata(definition)
-      { name: name.to_s, description: definition.description.to_s,
-        type: definition.type.to_s,
-        inputs: (definition.inputs || []).map { |input| describe_task_input(input) },
-        source: task_source_location(definition),
-        dependencies: {
-          static_declarations: dependencies.select { |dependency| dependency[:static] },
-          dynamic_block_present: dependencies.any? { |dependency| dependency[:kind] == 'dynamic' },
-          supported: definition.respond_to?(:deps)
-        } }
+  input :compact, :boolean, 'Return only the sorted task names, without descriptions, input contracts or dependency metadata', false
+  input :task_prefix, :string, 'Only include task names starting with this prefix', nil
+  task :list_tasks => :json do |workflow, compact, task_prefix|
+    wf = bounded_workflow(workflow)
+    pairs = wf.tasks.sort_by { |name, _task| name.to_s }
+    unless task_prefix.nil? || task_prefix.to_s.empty?
+      pairs = pairs.select { |name, _task| name.to_s.start_with?(task_prefix.to_s) }
+    end
+    if compact
+      pairs.collect { |name, _task| name.to_s }
+    else
+      pairs.map do |name, definition|
+        dependencies = task_dependency_metadata(definition)
+        { name: name.to_s, description: definition.description.to_s,
+          type: definition.type.to_s,
+          inputs: (definition.inputs || []).map { |input| describe_task_input(input) },
+          source: task_source_location(definition),
+          dependencies: {
+            static_declarations: dependencies.select { |dependency| dependency[:static] },
+            dynamic_block_present: dependencies.any? { |dependency| dependency[:kind] == 'dynamic' },
+            supported: definition.respond_to?(:deps)
+          } }
+      end
     end
   end
 
@@ -144,15 +241,16 @@ module ScoutCoder
 
   input :workflow, :string, 'Workflow name'
   input :task, :string, 'Task name'
-  input :inputs, :text, 'JSON object of task input names to values', {}
+  input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
   input :clean, :boolean, 'Clean the job cache before execution', false
   task :debug_task => :json do |workflow, task, inputs, clean|
     result = { workflow: workflow.to_s, task: task.to_s, inputs: {}, status: 'error',
                output: nil, job_path: nil, short_path: nil, time_elapsed: nil, total_time_elapsed: nil, cache_replay: nil, error: nil }
     begin
-      wf, _definition = managed_task(workflow, task)
+      wf, definition = managed_task(workflow, task)
       provided = managed_inputs(inputs)
       result[:inputs] = provided.each_with_object({}) { |(key, value), hash| hash[key.to_s] = value }
+      check_task_inputs(definition, task, provided)
       step = wf.job(task.to_sym, nil, provided)
       result[:job_path] = step.path.to_s if step.respond_to?(:path)
       result[:short_path] = step.short_path.to_s if step.respond_to?(:short_path)
@@ -177,7 +275,7 @@ module ScoutCoder
 
   input :workflow, :string, 'Workflow name'
   input :task, :string, 'Task name'
-  input :inputs, :text, 'JSON object of task input names to values', {}
+  input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
   task :job_info => :json do |workflow, task, inputs|
     wf, _definition = managed_task(workflow, task)
     step = wf.job(task.to_sym, nil, managed_inputs(inputs))
@@ -192,7 +290,7 @@ module ScoutCoder
 
   input :workflow, :string, 'Workflow name'
   input :task, :string, 'Task name'
-  input :inputs, :text, 'JSON object of task input names to values', {}
+  input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
   task :job_status => :json do |workflow, task, inputs|
     wf, _definition = managed_task(workflow, task)
     step = wf.job(task.to_sym, nil, managed_inputs(inputs))
@@ -206,6 +304,5 @@ module ScoutCoder
   end
 
   export :list_tasks, :task_inputs, :task_code, :task_dependencies
-  export :task_inputs, :task_code, :task_dependencies
   export_exec :debug_task, :job_info, :job_status
 end

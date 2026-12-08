@@ -306,7 +306,7 @@ There are three separate operations:
 
 **As the author:** verify that the edited checkout loads and that the new or
 changed capability works. Use a fresh-process test and a representative
-native invocation where appropriate. Report the owning checkout's absolute
+native invocation (`debug_task`) where appropriate. Report the owning checkout's absolute
 root, the task name or qualified entity type and property, and a small
 verified example. State whether the task was exported if it is intended as
 an agent tool. Do not claim availability in another agent's runtime solely

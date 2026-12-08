@@ -20,8 +20,24 @@ module ScoutCoder
   PATH_KIND_ENTITY_PROPERTY_DEFINITION = {
       'description' =>
         "Scout entity property files for #{target_workflow_name}, nested virtual paths " \
-        '<entity>/<property>.rb (drafts in share/entity_properties, promoted ' \
-        "copies in lib/#{target_workflow_name}/entity/<entity>/<property>.rb). " \
+        '<entity>/<property>.rb. Drafts live in share/entity_properties/<entity>/<property>.rb and are ' \
+        "loaded automatically by the OWNING workflow's LiveWorkflow share load (authoring surface). " \
+        "Promoted copies live in lib/#{target_workflow_name}/entity/<entity>/<property>.rb — a DISTINCT " \
+        'purpose: a promoted file is NOT loaded automatically. After promotion the next required ' \
+        "action is to include it in the OWNING workflow's loader using that workflow's established " \
+        "wiring convention (ScoutCoder's own workflow.rb explicit require_relative lines are the " \
+        'in-repo example), with the ENTITY wired before its dependent properties. When promoting ' \
+        'related definitions: defer intermediate reloads (defer_reload on each promote), promote the ' \
+        'entity first, wire the loader explicitly (entity before property), then reload exactly ' \
+        'once. promotion_status: succeeded means the move AND the reload succeeded in the promoting ' \
+        'process — it is NOT a fresh-process or downstream-consumer guarantee: a downstream consumer ' \
+        'must resolve and execute after reload in its own runtime. Verification levels differ: ' \
+        'path_validate is static analysis (no execution); path_smoke checks property registration ' \
+        'and accessors in a fresh child (no property-result execution); path_run executes in a fresh ' \
+        'child process under caller authority; the native debug_task may replay persisted jobs ' \
+        '(clean: true recomputes but is not a fresh OS process). Reload is root-scoped, ' \
+        'process-local cache invalidation — no cross-process propagation, no distributed ' \
+        'invalidator, no global Step updates. ' \
         'Virtual paths are relative to the kind root and NESTED: <entity>/<property> ' \
         'such as AGS::Gene/label or DemoWidget/palette (a ' \
         'legacy snake_case segment such as demo_widget/tag_palette is accepted with a ' \

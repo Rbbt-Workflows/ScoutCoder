@@ -20,6 +20,9 @@ current process directory (`PWD`), treated as the repository root.
 - [Property dispatch](PropertyDispatch.md) — the four property types,
   receiver shapes, return shapes, caching, and the generator/inference
   behavior of the entity path kinds.
+- [Path kinds internals](PathKindsInternals.md) — engine registration of the- [Entity naming history](EntityHistory.md) — why CamelCase is canonical
+  (the `TF` acronym case) and the legacy snake_case acceptance rules,
+  Rule-B camelization, and constant-collision hard errors.
 - [Path kinds internals](PathKindsInternals.md) — engine registration of the
   six kinds, capability matrix, tier-mapping ratification status, the
   no-autorun contract, the promotion reload hook, trust/sandbox registration

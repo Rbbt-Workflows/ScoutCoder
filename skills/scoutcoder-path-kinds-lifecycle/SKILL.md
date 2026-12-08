@@ -59,7 +59,8 @@ never smoke alone.
   promoted file, relocate the paired test, or coordinate multi-file
   changes. Related resources promote separately.
 - Every promotion result reports the destination and a
-  `promotion_status`: `succeeded` (immediate reload ran), `reload_failed`
+  `promotion_status`: `succeeded` (the promoting process's immediate
+  reload ran — not a fresh-process or consumer guarantee), `reload_failed`
   (move complete; only the reload failed — the result carries the original
   diagnostic; fix the cause and reload, do not re-promote), or `deferred`.
 - Related promotions in sequence (the canonical case: an entity, then its
@@ -74,6 +75,8 @@ never smoke alone.
      load, property require AFTER;
   4. force the reload in the consumer's tool runtime or the parent that
      will fork its jobs, then verify through the intended caller as above.
+     Reload is root-scoped and process-local — it does not propagate to
+     other runtimes.
 
 For tool arguments, receipt fields and handling a separate consumer process,
 see [the reload procedure](../../doc/user/PathKinds.md#force-the-reload-and-verify-consumer-access).

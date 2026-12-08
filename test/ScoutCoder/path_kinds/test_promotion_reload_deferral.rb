@@ -215,6 +215,91 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
     Object.send(:remove_const, :GeneD) if defined?(GeneD) && @sandbox.to_s.include?('DeferFx')
   end
 
+  # ---- (a2) five-step sequence with a NAMESPACED entity ------------------
+  # C-02/C-04 regression coverage: the same deferred-promotion contract for
+  # an AGS::-style qualified constant path. The entity draft is one file
+  # per full constant path (share/entities/AGS::GeneN.rb) and the dependent
+  # property nests under the SAME qualified segment (share/
+  # entity_properties/AGS::GeneN/onset.rb) — verify the wired order
+  # (entity BEFORE property), one explicit reload, and fresh-process
+  # dispatch of the namespaced property from a genuinely spawned child.
+  def test_five_step_deferred_promotions_namespaced_entity_fresh_process
+    ags_preexisting = defined?(AGS)
+    build_fixture('NsFx', entity: 'AGS::GeneN', property: 'onset')
+    # Namespaced drafts need NESTED module syntax (a qualified
+    # `module AGS::GeneN` presupposes the outer constant); the canonical
+    # generators from EntityDefinitionSupport are used, same as
+    # test_path_kinds.rb's namespaced validate/smoke test.
+    support = ScoutCoder::EntityDefinitionSupport
+    File.write(File.join(@fx, 'share', 'entities', 'AGS::GeneN.rb'),
+               support.entity_source('AGS::GeneN', 'Entity', ''))
+    File.write(File.join(@fx, 'share', 'entity_properties', 'AGS::GeneN', 'onset.rb'),
+               support.property_source('AGS::GeneN', "property :onset do\n  'early'\nend\n"))
+    agent = pinned_agent
+
+    # 1. promote the NAMESPACED entity with defer_reload.
+    r1 = promote(agent, 'wo2_entity', 'AGS::GeneN', defer: true)
+    assert_equal true, r1['promoted'], r1.inspect
+    assert_equal 'deferred', r1['promotion_status'], r1.inspect
+    assert_equal 'workflow_reload_deferred', r1['post_move'], r1.inspect
+    assert_equal File.expand_path(@fx), r1['deferred_reload'], r1.inspect
+    assert File.file?(lib_entity_file), 'namespaced entity must land in lib/'
+    refute File.exist?(File.join(@fx, 'share', 'entities', 'AGS::GeneN.rb')),
+           'engine move must remove the namespaced entity draft'
+    assert $LOADED_FEATURES.select { |f| f.to_s.include?(@sandbox) }.empty?,
+           'a deferred promotion must not load or purge anything'
+
+    # 2. promote the dependent property with defer_reload.
+    r2 = promote(agent, 'wo2_property', 'AGS::GeneN/onset', defer: true)
+    assert_equal true, r2['promoted'], r2.inspect
+    assert_equal 'deferred', r2['promotion_status'], r2.inspect
+    assert File.file?(lib_property_file), 'namespaced property must land in lib/'
+    assert $LOADED_FEATURES.select { |f| f.to_s.include?(@sandbox) }.empty?,
+           'still nothing loaded after the second deferred promotion'
+
+    # 3. wire workflow.rb ourselves: the entity require (qualified segment,
+    # one file per constant path) BEFORE the LiveWorkflow share load, the
+    # property require AFTER.
+    File.write(File.join(@fx, 'workflow.rb'), workflow_rb(wired: true))
+
+    require File.join(@fx, 'workflow.rb')
+    entry = File.join(File.realpath(@fx), 'workflow.rb')
+    assert $LOADED_FEATURES.include?(entry), 'entrypoint must be cached before the reload'
+
+    # 4. exactly ONE explicit reload (documented invocation: clean forces a
+    # fresh execution rather than replaying a persisted job).
+    reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx)
+    reload_job.clean
+    report = reload_job.run
+    assert_equal true, report['ok'], report.inspect
+    assert_equal File.realpath(@fx), report['root']
+    assert_includes report['purged'], entry, 'the cached entrypoint must be purged'
+    assert report['purged'].any? { |p| p.end_with?("lib/#{@wf_name}/entity/AGS::GeneN.rb") },
+                'the promoted namespaced entity feature must be purged and re-evaluated'
+    assert report['purged'].any? { |p| p.end_with?('AGS::GeneN/onset.rb') },
+                'the promoted namespaced property feature must be purged and re-evaluated'
+    # In-process postcondition after the single reload.
+    assert_equal 'early', AGS::GeneN.setup('X').onset,
+                 'the wired, reloaded fixture must dispatch the namespaced property'
+
+    # 5. FRESH PROCESS: a spawned child loads only the fixture's
+    # workflow.rb and calls the namespaced property — a real downstream
+    # consumer invocation, not a cache clean.
+    child = <<~RUBY
+      require #{File.join(@fx, 'workflow.rb').inspect}
+      puts AGS::GeneN.setup('X').onset
+    RUBY
+    stdout, status = Open3.capture2e(RbConfig.ruby, '-e', child)
+    assert status.success?, "fresh-process child failed: #{stdout}"
+    assert_equal "early\n", stdout,
+                 'the fresh process must resolve the namespaced property through the wired fixture'
+  ensure
+    # Only remove a namespace module this test itself defined (the fixture
+    # file is the sole definer of AGS here).
+    Object.send(:remove_const, :AGS) if defined?(AGS) && !ags_preexisting &&
+                                        @wf_name == 'NsFx' && @fx.to_s.include?('NsFx')
+  end
+
   # ---- (b) immediate promotion, reload succeeds ---------------------------
 
   def test_immediate_promote_reports_engine_and_hook_keys

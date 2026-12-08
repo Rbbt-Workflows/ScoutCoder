@@ -13,7 +13,7 @@ workflow/process environment.
 | Manage a registered virtual source/test file | `path_kinds`, then `path_read`, `path_write`, `path_edit`, `path_list`, `path_validate`, `path_smoke`, `path_promote` as supported by the kind | Path authorization covers the addressed resource and configured roots |
 | Run a test file | `path_run` with `kind: "test_file"` | Execution occurs in a fresh process, but `path_run` is deliberately unsandboxed |
 | Run a probe snippet | `path_run` with `kind: "probe"` | Fresh UNSANDBOXED child running trusted code with the caller's authority; see [path_run](PathKinds.md#path_run-one-operation-two-runnable-kinds) |
-| Exercise a workflow task directly | `run_task` | Uses ordinary Scout job execution; check cache replay and clean the addressed job when needed |
+| Exercise a workflow task directly | `debug_task` | Uses ordinary Scout job execution; check cache replay and clean the addressed job when needed |
 | Edit existing source, wiring, tests, or docs | Workspace | The path tools address ONLY the six registered kinds; for any other file — wiring, docs, data, config — use Workspace. Inspect the exact diff and retest; do not assume Workspace and workflow tools share an execution sandbox |
 
 ## Validation is layered
@@ -26,7 +26,7 @@ workflow/process environment.
 - `path_run` with `kind: "test_file"` executes assertions in an existing
   test file. Prefer a behavior-focused test over a smoke check when a
   behavior claim is being made.
-- `run_task` is for invoking a workflow task itself, often as an interactive
+- `debug_task` is for invoking a workflow task itself, often as an interactive
   behavior probe. It does not provide assertions or act as a test suite
   runner.
 
@@ -39,7 +39,7 @@ engine-level semantics in scout-ai `doc/developer/Sandbox.md` § "1. Is this
 tool sandboxed?" and `doc/developer/PathEngine.md` § "8. Callback contract
 and trust boundary".
 
-Using `run_task` or `path_run` can avoid the wrong failure mode when a test
+Using `debug_task` or `path_run` can avoid the wrong failure mode when a test
 is being attempted through file-oriented Path Engine operations: execute
 behavior through the workflow/test runner rather than pretending that a
 file operation is an execution environment. This is a choice of the proper
@@ -54,7 +54,7 @@ do not depend on it in new work.
 
 Test runners start a new process, but Scout's persistent job and Step caches
 outlive it. For a meaningful regression check, establish whether the
-relevant job was recomputed: use `run_task`'s `clean: true` when
+relevant job was recomputed: use `debug_task`'s `clean: true` when
 appropriate, clean a test's exact job/Step if its result needs refreshing,
 and inspect the reported replay status. See scout-gear
 `doc/user/CachingData.md` § "Where persistence lives (ecosystem split)" for
