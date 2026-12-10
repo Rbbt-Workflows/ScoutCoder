@@ -3,6 +3,7 @@ module ScoutCoder
 
 
   helper :repo_dir do |repo|
+    return Path.setup(File.expand_path('../../..', __dir__)) if repo.to_s == 'ScoutCoder'
     repo_path_map = repo.sub("-", '_') + "_lib"
 
     if Scout.root.find(repo_path_map).exists?
@@ -11,8 +12,9 @@ module ScoutCoder
       Path.setup File.join(ENV['HOME'], 'git', repo)
     else
       begin
-        workflow = Workflow.require_workflow repo
-        workflow.libdir
+        workflow = Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false') { Workflow.require_workflow repo }
+        dir = Path.setup(workflow.libdir.to_s)
+        dir.basename.to_s == 'lib' ? dir.dirname : dir
       rescue
         begin
           gem = Gem::Specification.find_by_name(repo)
@@ -37,7 +39,7 @@ module ScoutCoder
 
     begin
       wf = Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false'){ Workflow.require_workflow name }
-    rescue ScoutException, RuntimeError
+    rescue ScoutException, RuntimeError, ScriptError
       # ScoutCoder: Workflow.require_workflow raises a plain RuntimeError
       # ("Workflow ... not found" / "Workflow repo does not exist") when it
       # cannot resolve a name, NOT a ScoutException. We convert it to a
@@ -106,9 +108,18 @@ module ScoutCoder
         identifiers[document]
       end
 
-    file ||= root.glob("doc*/**/#{document}").first
-    file ||= root[document] if document.start_with?('research/', 'doc/')
-    file ||= root.glob("research/**/#{document}").first
+    # Accept an exact checkout-relative document or a unique basename.
+    # Do not interpret caller text as a glob or silently select an ambiguous match.
+    unless file
+      matches = identifiers.values.uniq.select do |candidate|
+        relative = candidate.relative_to(root).to_s
+        relative == document || (!document.include?('/') && File.basename(relative) == document)
+      end
+      if matches.length > 1
+        raise ParameterException, "Ambiguous document #{document.inspect}; use an exact identifier from help_list_repo_documents"
+      end
+      file = matches.first
+    end
 
     if file.nil? || !Path.setup(file).exists?
       available = identifiers.keys.sort
@@ -116,6 +127,11 @@ module ScoutCoder
       raise ParameterException, "Not found #{document} in #{repo}#{hint}"
     end
 
+    root_real = File.realpath(root.to_s)
+    file_real = File.realpath(file.to_s)
+    unless file_real.start_with?(root_real + File::SEPARATOR)
+      raise ParameterException, "Document is outside the selected repository: #{document.inspect}"
+    end
     file.read
   end
 
@@ -153,7 +169,7 @@ with no extra commentary.
     agent.chat
   end
 
-  input :workflow, :string, 'Workflow for which to return documentation'
+  input :workflow, :string, 'Workflow for which to return documentation', nil, nofile: true
   extension 'md'
   task :help_workflow => :text do |workflow|
     wf = Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false'){ Workflow.require_workflow workflow }
@@ -173,5 +189,6 @@ with no extra commentary.
     (installed + loaded).uniq.sort
   end
 
-  export :help_list_repos, :help_list_repo_documents, :help_get_repo_document, :help_overview, :help_workflow, :help_list_workflows
+  export :help_overview
+  export_exec :help_list_repos, :help_list_repo_documents, :help_get_repo_document, :help_workflow, :help_list_workflows
 end

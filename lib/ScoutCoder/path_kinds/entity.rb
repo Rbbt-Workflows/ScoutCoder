@@ -16,27 +16,12 @@ module ScoutCoder
     # -------------------------------------------------------------------
   PATH_KIND_ENTITY_DEFINITION = {
       'description' =>
-        "Scout entity module files for #{target_workflow_name}. Drafts live in share/entities and are " \
-        "loaded automatically by the OWNING workflow's LiveWorkflow share load (authoring surface). " \
-        "Promoted copies live in lib/#{target_workflow_name}/entity/<entity>.rb — a DISTINCT purpose: " \
-        'a promoted file is NOT loaded automatically. After promotion the next required action is to ' \
-        "include it in the OWNING workflow's loader using that workflow's established wiring " \
-        "convention (ScoutCoder's own workflow.rb explicit require_relative lines are the in-repo " \
-        'example). When promoting related definitions: defer intermediate reloads (defer_reload on ' \
-        'each promote), make the entity available before any dependent property, wire the loader ' \
-        'explicitly, then reload exactly once. promotion_status: succeeded means the move AND the ' \
-        'reload succeeded in the promoting process — it is NOT a fresh-process or ' \
-        'downstream-consumer guarantee: a downstream consumer must resolve and execute after reload ' \
-        'in its own runtime. Verification levels differ: path_validate is static analysis (no ' \
-        'execution); path_smoke checks construction, registration and accessors in a fresh child (no ' \
-        'property-result execution); path_run executes in a fresh child process under caller ' \
-        'authority; the native debug_task may replay persisted jobs (clean: true recomputes but is ' \
-        'not a fresh OS process). Reload is root-scoped, process-local cache invalidation — no ' \
-        'cross-process propagation, no distributed invalidator, no global Step updates. ' \
-        'Virtual paths are relative to the kind root: an entity name such as DemoWidget or AGS::Gene ' \
-        "(CamelCase is canonical; legacy snake_case such as demo_widget is accepted with a " \
-        "warning), no .rb suffix and no physical prefix (share/entities/, lib/#{target_workflow_name}/entity/); " \
-        'the file declares the matching module, using nested or qualified Ruby syntax.',
+        "Entity modules for #{target_workflow_name}. Virtual paths are relative to the kind root: " \
+        'DemoWidget or AGS::Gene; no .rb suffix or physical prefix. CamelCase is canonical; legacy snake_case warns. ' \
+        'Drafts in share/entities load through LiveWorkflow; promoted lib definitions need explicit loader wiring. ' \
+        'path_smoke explicitly loads the source and checks registration, not consumer access. ' \
+        'For a behavioral check use path_run with a probe or test in the owning checkout. ' \
+        'Promotion is optional; defer reload for related moves. Reload is process-local; verify the intended consumer separately.',
 
       'extension' => 'rb',
       'locations' => ['tmp', 'project'],
@@ -144,18 +129,23 @@ module ScoutCoder
           puts "SMOKE_OK stage=\#{stage} entity=\#{module_name} dispatched=false"
         RUBY
 
-        out, err, status = Open3.capture3(RbConfig.ruby, '-e', script,
-                                          chdir: root_dir)
-        if status.success?
+        out, err, status, timed_out = ScoutCoder::NativeChild.run(RbConfig.ruby, '-e', script, chdir: root_dir)
+        if timed_out
+          raise ParameterException, "smoke: entity '#{path}' failed at stage=timeout (120 seconds)"
+        end
+        if status&.success? && out.lines.any? { |line| line.start_with?('SMOKE_OK ') }
           {'ok' => true, 'kind' => 'entity', 'op' => 'smoke',
            'path' => path, 'location' => location, 'module' => module_name,
            'stage' => 'register', 'dispatched' => false,
            'exit_status' => status.exitstatus,
+           'execution_environment' => 'trusted_native_child',
+           'verification_scope' => 'explicit_source_load',
+           'checkout_root' => root_dir.to_s,
            'stdout' => out, 'stderr' => err}
         else
           detail = (out + err).lines.collect(&:strip).reject(&:empty?).last.to_s[0, 300]
           raise ParameterException,
-                "smoke: entity '#{path}' (module #{module_name}) failed (exit #{status.exitstatus}): #{detail}"
+                "smoke: entity '#{path}' (module #{module_name}) failed (exit #{status&.exitstatus}): #{detail}"
         end
       end,
 

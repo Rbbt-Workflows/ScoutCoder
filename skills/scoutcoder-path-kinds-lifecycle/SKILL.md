@@ -1,6 +1,6 @@
 ---
 name: scoutcoder-path-kinds-lifecycle
-description: Drive the full ScoutCoder path-kind lifecycle for one artifact - author a draft, validate it, run its paired test, smoke it, then promote and wire it. Use when creating or changing a workflow task, entity, property, Python task, test file or probe, or when choosing between path_validate, path_smoke, path_run, debug_task or planning a promotion. Entity/property/Python-task formats, naming rules and identifier TSVs belong to the scoutcoder-entity-authoring skill instead. Triggers path_write, path_validate, path_smoke, path_run, debug_task, promote, paired test, draft, test_file kind, probe kind, wire into workflow.rb, reload_workflow.
+description: Choose native authoring and verification operations appropriate to the capability; promote and wire only when packaging requires it. Use when creating or changing a workflow task, entity, property, Python task, test file or probe, or when choosing between path_validate, path_smoke, path_run, debug_task or planning a promotion. Entity/property/Python-task formats, naming rules and identifier TSVs belong to the scoutcoder-entity-authoring skill instead. Triggers path_write, path_validate, path_smoke, path_run, debug_task, promote, paired test, draft, test_file kind, probe kind, wire into workflow.rb, reload_workflow.
 ---
 
 # Path-kind operational lifecycle: author, validate, test, probe, promote
@@ -8,37 +8,23 @@ description: Drive the full ScoutCoder path-kind lifecycle for one artifact - au
 ## What this skill covers
 
 HOW to run the loop for one artifact through ScoutCoder's six registered
-path kinds: the operational order, runner choice, promotion doctrine and
+path kinds: runner choice, optional promotion and
 wiring. WHAT to author for entities, properties and Python tasks (formats,
 naming rules, identifier TSVs, production-vs-dev dispatch) is owned by the
 sibling skill `scoutcoder-entity-authoring`; this skill drops that detail.
 Virtual-path rules, per-kind roots and validate check lists are owned by
 [doc/user/PathKinds.md](../../doc/user/PathKinds.md).
 
-## The loop (one artifact)
+## Use the smallest sufficient native lifecycle
 
-1. **Author** — `path_write` the draft at its `tmp` location.
-2. **Validate** — `path_validate` for shape/syntax. Static only: it does
-   not run the target.
-3. **Test** — `path_write` the paired test as a `test_file` resource, then
-   run it with `path_run` (`kind: "test_file"`); assertions execute in a
-   fresh process. Canonical virtual
-   path for a property test: `kind=test_file path=entity_property/Gene/onset`
-   (dotted `Gene.onset` spellings are the tmp-side FILE name, not the path).
-4. **Smoke** — `path_smoke` (SOURCE kinds only: task, entity,
-   entity_property, python_task) to confirm the draft initializes/registers
-   under the real workflow load. `test_file` has no smoke; `path_run`
-   (`kind: "test_file"`) is its executing check.
-5. **Promote** — `path_promote` moves exactly ONE resource to the project
-   side; promote the paired test SEPARATELY through the `test_file` kind.
-6. **Wire and force a reload.** Confirm the owning checkout's loader includes
-   the promoted source. After the final edit, run native `debug_task` with
-   `workflow: "ScoutCoder"`, `task: "reload_workflow"`, the absolute target
-   `root` in `inputs`, and `clean: true`. This applies to single promotions
-   as well as deferred batches.
-7. **Verify availability.** Have the intended caller invoke the exported
-   task or discover the qualified entity and dispatch its property on a
-   known fixture. A fresh-process smoke test checks the development checkout.
+See [Native authoring](../../doc/user/NativeAuthoring.md) for executable
+examples. A working `share/` draft may be the complete deliverable; do not
+promote simply because a path kind offers that operation. Author using the
+canonical virtual path, validate its contract and choose a representative
+native probe or assertion-based test. Smoke is a separate registration
+check; it explicitly loads the source and does not establish consumer
+availability. If consumer availability is required, reload in the actual
+consumer runtime and invoke there, or report the handoff boundary.
 
 ## Choosing the check (decision table)
 
@@ -48,10 +34,10 @@ Virtual-path rules, per-kind roots and validate check lists are owned by
 | Task job constructs / entity registers / property accessor resolves | `path_smoke` | Source kinds only; no task execution, no property dispatch |
 | Behavior assertion holds | `path_run` (`kind: "test_file"`) on the paired test | Fresh process, UNSANDBOXED by design; trusted code only |
 | Ad-hoc snippet against the loaded workflow | `path_run` (`kind: "probe"`) | Fresh unsandboxed child, caller's authority |
-| Invoke the workflow task itself | `debug_task` | Ordinary Scout job execution; no assertions |
+| Invoke the workflow task itself | `debug_task` | Follows target workflow export mode; inspect returned output |
 
-Behavior claims need `path_run` (`kind: "test_file"`) or `debug_task`,
-never smoke alone.
+Behavior claims need representative execution and assertions or inspection
+of the actual result, never smoke alone. A named probe may suffice.
 
 ## Promotion doctrine
 
@@ -84,9 +70,9 @@ see [the reload procedure](../../doc/user/PathKinds.md#force-the-reload-and-veri
 ## Fresh process is not fresh result
 
 Test runners start a new process, but Scout's job/Step caches outlive it.
-For a regression check that matters, use `debug_task`'s `clean: true`, clean
-the exact job/Step, or inspect reported replay status — otherwise you may
-be reading a cached success.
+For a regression check use a test-owned job identity or a representative
+nonpersistent probe. Inspect cache status; only clean the exact persisted
+job when replacement is authorized. Live exec exports need no clean.
 
 ## What the loop does NOT decide for you
 

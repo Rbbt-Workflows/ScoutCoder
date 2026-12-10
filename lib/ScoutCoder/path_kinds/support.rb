@@ -65,11 +65,11 @@ module ScoutCoder
   PATH_RUN_DESCRIPTION =
     'Run one path-kind artifact in a fresh process. kind=test_file: run Scout test files — ' \
     'one file (scope=file), every file under a path prefix (scope=directory), or the entire ' \
-    'suite (scope=suite), each in a fresh Ruby process that loads the workflow.rb of the ' \
-    'project checkout that owns the test file. Virtual test paths are tier-prefixed and ' \
-    'relative to the test_file kind root (task/greet_user, integration/round_trip, "." for ' \
+    'suite (scope=suite). Ruby tests run in a fresh Ruby process that loads the workflow.rb of the ' \
+    'project checkout that owns the test file; Python tests run with unittest. Virtual test paths are tier-prefixed and ' \
+    'relative to the test_file kind root (task/greet_user, entity_property/Gene/onset, integration/round_trip, "." for ' \
     'the suite root), with no .rb suffix and no physical prefix. kind=probe: run one probe ' \
-    'Ruby snippet in a fresh UNSANDBOXED child that preloads the owning checkout workflow.rb; ' \
+    'Ruby snippet in a fresh UNSANDBOXED child that preloads the owning checkout workflow.rb; use it for native task or property dispatch without Semantics tools. ' \
     'with source the probe is saved first (never reverted on failure), syntax-checked, then ' \
     'executed — saved/syntax/execution are independent outcomes — and without source the ' \
     'saved probe is re-executed. source applies only to kind=probe and scope only to ' \

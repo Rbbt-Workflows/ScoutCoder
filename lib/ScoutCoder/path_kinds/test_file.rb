@@ -261,14 +261,18 @@ module ScoutCoder
         stripped = raw.sub(/\.rb\z/, '')
         parts = stripped.split('/')
         if parts[0] == 'entity_property' && parts.length == 3
-          property = parts[2].split('.', 2)[1] || parts[2]
+          property = parts[2].delete_prefix(parts[1] + '.')
+          return nil if property == parts[2] || !/\A[a-z][a-z0-9_]*\z/.match?(property)
           return "entity_property/#{parts[1]}/#{property}"
         end
-        return stripped
+        return stripped if parts.length >= 2
+        return nil
       end
 
       parts = raw.sub(/\.rb\z/, '').split('/')
-      return parts.join('/') if parts.empty?
+      # Root-level project tests are suite-discoverable but have no
+      # tier-prefixed virtual file identity. Do not invent an alias.
+      return nil if parts.length < 2 || !parts.last.start_with?('test_')
 
       dir_tier = parts.first
       tier = dir_tier == 'tasks' ? 'task' : dir_tier
@@ -277,6 +281,7 @@ module ScoutCoder
       mids = parts[1..-1]
 
       if tier == 'entity' && mids.length == 1
+        return nil unless /\A[a-z][a-z0-9_]*\z/.match?(base_noprefix)
         "entity_property/#{mids[0]}/#{base_noprefix}"
       else
         [tier, *mids, base_noprefix].reject(&:empty?).join('/')
@@ -394,6 +399,9 @@ module ScoutCoder
       end
 
       tier = segments.first
+      if tier == 'entity_property' && segments.length == 3 && !/\A[a-z][a-z0-9_]*\z/.match?(segments.last)
+        raise ParameterException, "entity_property test path must be entity_property/<Type>/<property> with a bare snake_case property (no Type. prefix or .rb suffix): #{raw.inspect}"
+      end
       shape =
         if segments.empty?
           :root
@@ -511,7 +519,7 @@ module ScoutCoder
       "promoted copies in test/#{target_workflow_name}). " \
       'Virtual paths are relative to the kind root: first segment is the tier ' \
       '(task, entity, entity_property, helper, integration), e.g. task/greet_user, ' \
-      'entity_property/Gene/onset or ' \
+      'entity_property/Gene/onset (NOT entity_property/Gene/Gene.onset) or ' \
       "integration/round_trip; no .rb suffix, no physical prefix (share/test/, test/#{target_workflow_name}/), " \
       'and "." is a root selector only for enumeration (path_list, path_run suite scope). ' \
       'Paired-test tiers: task -> share/test/task/<name>.rb -> test/' + target_workflow_name + '/tasks/test_<name>.rb; ' \
@@ -867,7 +875,12 @@ module ScoutCoder
       virtuals = Dir.glob(pattern).sort.map do |file|
         relative = file.sub(%r{\A#{Regexp.escape(root.to_s)}/}, '')
         begin
-          PathKindTestFiles.path_kind_map_back(relative, location)
+          virtual = PathKindTestFiles.path_kind_map_back(relative, location)
+          next nil unless virtual
+          grammar = path_kind_test_file_grammar(virtual)
+          next nil unless grammar['shape'] == :file
+          next nil unless path_kind_map_forward_segments(grammar['segments'], location) == relative
+          virtual
         rescue ParameterException
           nil # physical .rb that is not a valid virtual mapping: skip
         end

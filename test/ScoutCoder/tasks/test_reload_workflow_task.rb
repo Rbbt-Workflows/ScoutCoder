@@ -2,6 +2,7 @@ require 'test/unit'
 require 'fileutils'
 require 'json'
 require 'tmpdir'
+require 'timeout'
 require File.expand_path('../../test_helper.rb', __dir__)
 
 # Step 4 (reload build): the explicit reload surface — the ScoutCoder
@@ -37,19 +38,14 @@ class TestReloadWorkflowTask < Test::Unit::TestCase
                "module FxWf\n  extend Workflow\nend\n")
   end
 
-  # ScoutCoder: a directory-valued :string input digests by the
-  # directory's file LISTING, so two structurally identical fixture
-  # checkouts (workflow.rb + the same lib/ layout) collide on ONE job
-  # path — the second replays the first's cached report. Freshness for
-  # a reload is the whole point, so this runner always cleans the exact
-  # job before running (doctrine: clean the exact job when freshness
-  # matters; a fresh process is not a fresh result).
-  def run_task(root = nil)
+  # Exercise the actual live-export dispatch, without cleaning persisted jobs.
+  def run_task(root = nil, full_report: false)
     args = {}
     args['root'] = root if root
-    job = ScoutCoder.job(:reload_workflow, nil, args)
-    job.clean
-    job.run
+    args['full_report'] = full_report if full_report
+    result = LLM.call_workflow(ScoutCoder, :reload_workflow, args)
+    raise result if result.is_a?(Exception)
+    result
   end
 
   # (b) + (a): registered surface, then behavioral edit-reload.
@@ -64,25 +60,104 @@ class TestReloadWorkflowTask < Test::Unit::TestCase
     job = ScoutCoder.job(:reload_workflow, nil, 'root' => @sandbox)
     assert job.is_a?(Step), 'reload_workflow must be a registered ScoutCoder task'
 
-    seed_fixture!(@sandbox, 2) # lib/ edit while loaded
-    report = run_task(@sandbox)
+    first = run_task(@sandbox, full_report: true)
+    assert_equal true, first['ok']
+    seed_fixture!(@sandbox, 2) # identical live call after a source edit
+    report = run_task(@sandbox, full_report: true)
     assert_equal true, report['ok']
     assert_equal File.realpath(@sandbox), report['root']
+    assert report['purged_count'] >= 1, 'the compact receipt still reports the purge count'
     assert report['purged'].any? { |p| p.end_with?('lib/FxWf/sentinel.rb') },
-           'the edited lib file must have been purged and re-required'
+           'full_report must include the inventory proving the lib file was purged'
+    assert_equal report['purged_count'], report['purged'].length
     assert_equal 2, FxWf::VERSION, 'new content must be in effect after reload'
+  end
+
+  # (e) v3 consolidation B2: the default receipt is compact and bounded.
+  # The full purged inventory stays available on explicit request (asserted
+  # above); the default carries the count plus the scope/job-cache/
+  # tool-schema effects, and must not embed the whole feature inventory.
+  def test_default_receipt_is_compact_and_bounded
+    seed_fixture!(@sandbox, 1)
+    Workflow.require_workflow(File.join(@sandbox, 'workflow.rb'), silent: true)
+    compact = run_task(@sandbox)
+    assert_equal true, compact['ok']
+    refute compact.key?('purged'), 'the default receipt must not embed the purge inventory'
+    assert_kind_of Integer, compact['purged_count']
+    assert_operator compact['purged_count'], :>=, 1
+    assert_equal 'current_process', compact['scope']
+    assert_equal false, compact['job_cache_invalidated']
+    assert_equal false, compact['tool_schemas_rebuilt']
+    # The fixture entrypoint is loaded through Workflow.require_workflow
+    # (Kernel#load), which never caches workflow.rb as a Ruby feature
+    # entry, so the pinned reload mode for this load style is
+    # 're-evaluated'; 'required' is only reachable when the entrypoint
+    # had been required as a feature (see test_workflow_reload.rb).
+    assert_equal 're-evaluated', compact['reload']
+    assert compact['entrypoint'].end_with?('workflow.rb')
+    receipt = JSON.generate(compact)
+    assert receipt.bytesize < 1200,
+           "compact reload receipt must stay bounded (#{receipt.bytesize} bytes)"
+
+    explicit = run_task(@sandbox, full_report: true)
+    assert_instance_of Array, explicit['purged'], 'full_report restores the inventory'
+    assert_equal compact['purged_count'], explicit['purged_count']
   end
 
   # (c) default root: no root -> ScoutCoder checkout, memo identity.
   def test_default_root_is_scoutcoder_checkout_and_memo_preserved
     before = ScoutCoder.target_workflow
-    report = run_task
+    report = Dir.chdir(ROOT) { run_task }
     assert_equal true, report['ok']
     assert_equal File.realpath(ROOT), File.realpath(report['root'])
     assert report['entrypoint'].end_with?('workflow.rb')
     assert_equal 'ScoutCoder', report['workflow']
     assert ScoutCoder.target_workflow.equal?(before),
            '@@target_workflow must survive the default reload (same module object)'
+  end
+
+  # Both runtimes start with the same loaded code. Parent activation must
+  # not update the child's definitions; the child must activate for itself.
+  def test_reload_is_process_local
+    seed_fixture!(@sandbox, 1)
+    run_task(@sandbox)
+    reader, writer = IO.pipe
+    pid = fork do
+      writer.close
+      begin
+        exit! 2 unless reader.read(1) == 'g'
+        exit! 3 unless FxWf::VERSION == 1
+        report = run_task(@sandbox)
+        exit! 4 unless report['ok'] && FxWf::VERSION == 2
+        exit! 0
+      rescue StandardError => error
+        warn "consumer reload failed: #{error.class}: #{error.message}"
+        exit! 5
+      end
+    end
+    reader.close
+    seed_fixture!(@sandbox, 2)
+    assert_equal true, run_task(@sandbox)['ok']
+    assert_equal 2, FxWf::VERSION
+    writer.write('g')
+    writer.close
+    _, status = Timeout.timeout(30) { Process.waitpid2(pid) }
+    pid = nil
+    assert status.success?, "independent consumer exit: #{status.inspect}"
+  ensure
+    reader.close if reader && !reader.closed?
+    writer.close if writer && !writer.closed?
+    if pid
+      Process.kill('KILL', pid) rescue nil
+      Process.waitpid(pid) rescue nil
+    end
+  end
+
+  def test_current_root_from_nested_directory
+    seed_fixture!(@sandbox)
+    report = Dir.chdir(File.join(@sandbox, 'lib', 'FxWf')) { run_task('current') }
+    assert_equal File.realpath(@sandbox), report['root']
+    assert_equal 'current_process', report['scope']
   end
 
   # (d) bad root: ParameterException is the task's failure mode.

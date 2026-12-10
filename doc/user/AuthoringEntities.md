@@ -117,7 +117,7 @@ should not overwrite an existing one casually.
 
 ## Exercising and verifying drafts
 
-Use `path_run` with `kind: "probe"` to exercise a draft in a fresh Ruby
+See [Native authoring](NativeAuthoring.md) for a complete single/list dispatch example. Semantics need not be installed or exposed for native development checks. Use `path_run` with `kind: "probe"` to exercise a draft in a fresh Ruby
 process that loads the owning checkout. After promoting and wiring the
 definitions, force a reload of that checkout in the runtime serving the
 consumer — a reload performed only by a separate ScoutCoder process
@@ -135,14 +135,15 @@ Use `list_entities` to inspect every entity module known to the process:
 entities = ScoutCoder.job(:list_entities).run
 ```
 
-With no inputs the task returns one record per module that has extended
+Use `entity_type: "AGS::TF"` for an exact loaded module, `prefix: "AGS"`
+for a family, or `compact: true` for qualified names only. With no inputs the task returns one record per module that has extended
 `Entity` in the current process, deduplicated through the append-only
 `Entity::MODULES` registry (a workflow reload re-extends the same module
 object, which would otherwise duplicate rows); framework modules appear
 alongside the workflow's own entities. Its sorted results include each
 entity's name, module, detected base kind, annotations, formats,
 identifier files, registered properties, effective dispatch, persistence
-flags, and inferred source-path fields (for example, `AGS::TF` and
+flags, and inferred source candidates in the current checkout (not proof of loaded origin) (for example, `AGS::TF` and
 `Other::TF` have separate source entries). Effective dispatch is inferred
 from generated method names, so it cannot distinguish the original
 `:single2array` alias from `:single`, or `:array2single` from `:array`.

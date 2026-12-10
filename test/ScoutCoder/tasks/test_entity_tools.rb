@@ -120,6 +120,36 @@ class ListEntitiesTest < Test::Unit::TestCase
     end
   end
 
+  def test_foreign_checkout_source_candidates
+    require 'tmpdir'
+    Dir.mktmpdir do |root|
+      name = "foreign_listing_#{Process.pid}_#{SecureRandom.hex(3)}"
+      entity = build_entity(name)
+      File.write(File.join(root, 'workflow.rb'), '# fixture')
+      dir = File.join(root, 'share', 'entities')
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "#{name}.rb"), '# source candidate')
+      Dir.chdir(dir) do
+        assert_equal root, SUPPORT.inspection_root
+        source = SUPPORT.entity_source_metadata(entity, SUPPORT.inspection_root)
+        assert_equal "share/entities/#{name}.rb", source[:definition]
+      end
+    ensure
+      remove_entity(name) if name
+    end
+  end
+
+  def test_filtered_registry_uses_qualified_names
+    name = "targeted_listing_#{Process.pid}_#{SecureRandom.hex(3)}"
+    entity = build_entity(name)
+    record = ScoutCoder.job(:list_entities, nil, entity_type: entity.name).exec
+    assert_equal [entity.name], record.map { |item| item[:module] }
+    compact = ScoutCoder.job(:list_entities, nil, entity_type: entity.name, compact: true).exec
+    assert_equal [entity.name], compact
+  ensure
+    remove_entity(name) if name
+  end
+
   def test_task_reports_loaded_entities_and_lib_source_paths
     suffix = "#{Process.pid}_#{SecureRandom.hex(3)}"
     name = "listing_source_probe_#{suffix}"

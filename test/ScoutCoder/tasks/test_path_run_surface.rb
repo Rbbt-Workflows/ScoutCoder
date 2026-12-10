@@ -190,6 +190,32 @@ class TestPathRunSurface < Test::Unit::TestCase
                   'share/test/task/beta.rb', 'test/ScoutCoder/tasks/test_alpha.rb'], tails
   end
 
+  def test_suite_from_project_selector_with_no_draft_root
+    confine!
+    FileUtils.rm_rf(File.join(@sandbox, 'share/test'))
+    proj = File.join(@sandbox, 'test/ScoutCoder/tasks')
+    FileUtils.mkdir_p(proj)
+    File.write(File.join(proj, 'test_alpha.rb'), PASS)
+    File.write(File.join(proj, 'helper.rb'), 'raise "not a test"')
+    r = run_tool('.', 'suite', location: 'project')
+    assert_equal 1, r['count'], r.inspect
+    assert_equal true, r['ok'], r.inspect
+    assert_equal 'test_alpha.rb', File.basename(r['results'].first['file'])
+  end
+
+  def test_file_scope_distinguishes_empty_tests_from_signal
+    confine!
+    root = File.join(@sandbox, 'share/test/task')
+    File.write(File.join(root, 'empty.rb'), "require 'test/unit'\n")
+    File.write(File.join(root, 'signal.rb'), 'Process.kill("KILL", Process.pid)')
+    empty = run_tool('task/empty', 'file')['results'].first
+    assert_equal 'no_tests', empty['exit_class'], empty.inspect
+    assert_equal false, empty['passed']
+    signal = run_tool('task/signal', 'file')['results'].first
+    assert_equal 'signaled', signal['exit_class'], signal.inspect
+    assert_equal Signal.list.fetch('KILL'), signal['signal']
+  end
+
   def test_path_run_suite_scope_empty_is_error
     confine!
     r = run_tool('.', 'suite')

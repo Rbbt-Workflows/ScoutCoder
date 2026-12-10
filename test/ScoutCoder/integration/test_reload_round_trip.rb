@@ -84,19 +84,8 @@ class TestReloadIntegrationRoundTrip < Test::Unit::TestCase
       assert_equal true, r['promoted'], r.inspect
       assert File.file?(File.join(@sandbox, 'lib', 'FxWf', 'tasks', 'versioned.rb'))
       refute File.exist?(share_feature), 'engine moved the draft away'
-      # The purge matches by realpath on both sides (the helper's pinned
-      # rule); the share file is already GONE, so compare realpaths the
-      # same way rather than raw $LOADED_FEATURES strings.
-      share_real = File.realpath(share_feature) if File.exist?(share_feature)
-      stale = share_real && $LOADED_FEATURES.any? do |f|
-        real = begin
-          File.realpath(File.expand_path(f.to_s))
-        rescue StandardError
-          nil
-        end
-        real == share_real
-      end
-      refute stale, 'stale share-path feature must be purged by the hook reload'
+      refute $LOADED_FEATURES.include?(share_feature),
+             'the old share feature must not remain in the loaded-feature registry'
 
       # The promote result carries the hook's merged report: the reload
       # ran and targeted the fixture checkout.
@@ -104,33 +93,32 @@ class TestReloadIntegrationRoundTrip < Test::Unit::TestCase
       assert_equal true, r['reload']['ok'], r['reload'].inspect
       assert_equal File.realpath(@sandbox), r['reload']['root']
 
-      # The promoted file, now in its lib home, loads and defines the
-      # module from THAT spelling (no stale share cache blocks it).
+      # Promotion moves the file but does not wire the loader. Do that
+      # explicitly, then activate through the public live operation.
       lib_feature = File.join(@sandbox, 'lib', 'FxWf', 'tasks', 'versioned.rb')
-      require lib_feature
+      File.write(File.join(@sandbox, 'workflow.rb'),
+                 "module FxWf\n  extend Workflow\nend\n" \
+                 "require_relative 'lib/FxWf/tasks/versioned'\n")
+      activated = LLM.call_workflow(ScoutCoder, :reload_workflow, {'root' => @sandbox})
+      raise activated if activated.is_a?(Exception)
+      assert_equal true, activated['ok'], activated.inspect
       assert $LOADED_FEATURES.include?(lib_feature),
-             'the promoted lib file must be loadable from its new home'
-      refute_nil FxWf::VERSION, 'module defined by the promoted file'
+             'the ordinary owner loader must now include the promoted file'
+      refute_nil FxWf::VERSION
 
       # 2. EXPLICIT TRIGGER: lib edit + reload_workflow task.
       File.write(File.join(@sandbox, 'lib', 'FxWf', 'tasks', 'versioned.rb'),
                  "require 'scout'\n" \
                  "module FxWf\n  VERSION = :edited\n  def self.marker; :edited; end\nend\n")
-      $LOADED_FEATURES.delete_if { |f| f.to_s.include?(@sandbox) }
-      require File.join(@sandbox, 'lib', 'FxWf', 'tasks', 'versioned.rb')
-      assert_equal :edited, FxWf::VERSION, 'edited content after fresh require'
-      assert_equal :edited, FxWf.marker
-      # ScoutCoder: directory-valued :string inputs digest by file
-      # LISTING, so identical-layout fixtures collide on one job path
-      # (see test_reload_workflow_task.rb); clean the exact job before
-      # running — a reload task's value IS the fresh execution.
-      reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @sandbox)
-      reload_job.clean
-      report = reload_job.run
+      refute_equal :edited, FxWf::VERSION, 'editing source must not activate it'
+      report = LLM.call_workflow(ScoutCoder, :reload_workflow,
+                                 {'root' => @sandbox, 'full_report' => true})
+      raise report if report.is_a?(Exception)
       assert_equal true, report['ok'], report.inspect
       assert report['purged'].any? { |p| p.end_with?('lib/FxWf/tasks/versioned.rb') }
       assert_equal :edited, FxWf::VERSION,
                    'edited lib content must be in effect after the explicit reload'
+      assert_equal :edited, FxWf.marker
     end
   end
 end

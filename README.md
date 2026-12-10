@@ -122,7 +122,9 @@ Both kinds execute trusted code UNSANDBOXED with the caller's authority
 ## list_entities
 List all known entity modules and metadata
 
-Takes no inputs. Returns one sorted record per entity module that has
+Optional `entity_type` (exact qualified module), `prefix` and `compact`
+filter discovery before returning metadata. `compact: true` returns qualified
+module names. With no inputs, returns one sorted record per entity module that has
 extended `Entity` in the current process (deduplicated; framework modules
 included), covering annotations, formats, identifier files, properties,
 inferred source paths, effective dispatch and persistence status — with the
@@ -148,7 +150,9 @@ incomplete when applicable.
 ## document_task
 Add or replace a task entry in the <workflow> README.md Tasks section
 
-Inputs: `task_name` and `documentation`. Replaces the existing
+Inputs: `task_name` and `documentation`. Updates the README of the current
+owning workflow checkout (requires a workflow.rb ancestor), not the
+ScoutCoder installation. Replaces the existing
 `## <task_name>` entry or appends a new one at the end of the `# Tasks`
 section, placing the Markdown body beneath the generated heading. This is the
 documentation half of promotion: a draft task carries its docs in a `desc`
@@ -181,9 +185,11 @@ Run a workflow task synchronously and return execution information
 
 Inputs: `workflow` and `task` (required strings), `inputs` (JSON object as
 text, default `{}`), and `clean` (boolean, default `false`). Runs the task
-through ordinary Scout job execution and returns compact JSON with status,
-output, job path, replay status and any captured error; `clean: true`
-recomputes the addressed job. It is a task-execution surface, not a test
+according to the target workflow export contract. `execution_mode: live_exec`
+uses `Step#exec` without a persisted job path; `persisted_job` uses `Step#run`
+and returns job identity and pre-run cache status. `clean: true` applies only
+to persisted jobs and discards the addressed result. Both return raw output,
+status and captured error. It is a task-execution surface, not a test
 runner or an OS sandbox. Inspect-then-run examples and where job outputs
 land: [Testing](doc/user/Testing.md) § "Running a task directly".
 
@@ -223,7 +229,7 @@ Input: `repo`, a required free string naming either one of the known Scout repos
 ## help_get_repo_document
 Return the contents of a documentation file from one Scout repository or workflow
 
-Inputs: `repo` (same semantics as `help_list_repo_documents`) and `document` (one of that task's identifiers). Returns the full text of the first match in the documented fallback chain (literal `README.md` → exact identifier → `doc*/**/<document>` glob → direct `research/`/`doc/` path → `research/**/<document>` glob). A miss raises a `ParameterException` listing up to 10 available documents — treat it as a normal miss, not a crash. The lowest-level lookup, for when the exact document is already known.
+Inputs: `repo` (same semantics as `help_list_repo_documents`) and `document` (one of that task's identifiers). Returns the full text of the first match in the documented fallback chain (literal `README.md` → exact identifier → exact checkout-relative document path → unique basename). A miss raises a `ParameterException` listing up to 10 available documents — treat it as a normal miss, not a crash. The lowest-level lookup, for when the exact document is already known.
 
 ## help_overview
 Generate a guide to the available Scout framework documentation
@@ -247,7 +253,7 @@ Reload a workflow to make newly created or modified tasks, entities, and propert
 
 After promoting Ruby tasks, entities, or properties, finish wiring the project loader and reload the checkout containing the edited `workflow.rb`. A single promotion's automatic reload precedes any subsequent wiring edits. Related promotions can use `defer_reload: true` and share one post-wiring reload.
 
-Pass the absolute checkout directory as `root`. The helper purges cached Ruby features under that root and re-evaluates its entrypoint. It returns `ok`, `root`, `entrypoint`, `purged`, `workflow`, and `reload`.
+Pass the absolute checkout directory as `root`. The helper purges cached Ruby features under that root and re-evaluates its entrypoint. The default receipt is compact and bounded: it returns `ok`, `root`, `entrypoint`, `purged_count`, `scope` (`current_process`), `job_cache_invalidated` (`false`), `tool_schemas_rebuilt` (`false`), `workflow`, and `reload`. Pass `full_report: true` to also restore the complete `purged` inventory.
 
 Delegated agents execute in isolated processes. Changes to workflow source files are shared, but loaded definitions are process-local. Reloading a workflow in a delegated ScoutCoder conversation does not update the requesting agent's runtime. Agents consuming newly developed capabilities should invoke `reload_workflow` themselves.
 

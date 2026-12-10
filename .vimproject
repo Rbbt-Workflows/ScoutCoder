@@ -4,6 +4,7 @@ ScoutCoder=/$PWD filter="*.rb *.md *.rake Rakefile *.rdoc *.R *.sh *.js *.haml *
  start_chat
  chats=chats filter="*"{
   hareness_frictions
+  suite3
  }
  lib=lib {
   scout=scout{

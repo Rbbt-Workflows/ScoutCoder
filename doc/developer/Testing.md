@@ -62,7 +62,7 @@ ten seconds of grace, then KILL; per-file timeout 1..3600 seconds.
 Python exit-code semantics map to the shared classes: 0 → `clean_pass`,
 1 → `assertion_failure` (the test RAN and failed — `passed` is false,
 `ran` is true), 5 (`NO TESTS RAN`) or a zero-test discovery →
-`load_error` (neither passed nor ran).
+`no_tests` (neither passed nor ran). Module import failures are `load_error`.
 
 **Anchor chain.** The owning checkout is resolved by climbing from the
 test file's location to the first directory containing `workflow.rb`; an
@@ -70,8 +70,10 @@ explicit `PATH_KIND_PROJECT_ROOT` constant (the regression-suite seam)
 overrides the anchor, and the final fallback is the ScoutCoder checkout;
 the full fallback chain is documented in
 `research/path-kind-contract-fixes.md`. The per-file result reports
-`workflow_loaded`, the absolute path of the `workflow.rb` the child
-loaded (Ruby) or the owning checkout (Python).
+`workflow_loaded`, the owning checkout identity; `workflow_load_status`
+and `artifact_load_status` distinguish loader and artifact progress. Ruby
+uses the test file as `$0` so Test::Unit cannot fall back to recursive
+checkout discovery when a file contains no tests.
 
 **Scopes.** `scope: file` runs exactly one file; `scope: directory` runs
 every test file under a path prefix; `scope: suite` (conventionally with
@@ -81,16 +83,21 @@ error, not a clean zero. Per-file timeouts default to 120s (`file` and
 `directory` scopes) or 300s (`suite` scope), overridable through
 `timeout_seconds`. The result reports, per file, the exit status, a
 classification (`clean_pass`, `assertion_failure`, `load_error`,
-`timeout`), the test and assertion counts and the captured output, with
+`execution_error`, `no_tests`, `signaled`, `timeout`), the test and assertion counts and the captured output, with
 `passed` and `ran` as SEPARATE booleans (a failing test `ran` but did
 not `pass`; a load error or timeout did neither), and the aggregate
 carries `count`/`passed`/`failed`/`not_run` plus an overall `ok`.
 
-**Suite-scope root recovery (round 14 fix).** Suite discovery used to
-enumerate the PARENT of a missing tmp root (`share/test` absent → the
-whole `share/` directory became the suite); the tmp root is now
-recovered to `share/test` when absent, and a missing root yields an
-error instead of an over-broad run.
+**Suite selection.** Use the engine registration's pinned roots, not the
+parent or siblings of the resolved target. All locations participate;
+missing roots contribute nothing. Validate containment and read authorization
+for each selected file before starting children. Project discovery selects
+`test_*.rb`, draft discovery `*.rb`, Python `test_*.py`. Where the engine
+omits the kind identity, infer only a unique matching registration from the
+resolved target; ambiguous selection fails closed. NativeChild owns the
+process group through cleanup even when its leader exits successfully.
+Children deliberately escaping the group are outside this discipline;
+this is trusted execution, not a sandbox.
 
 ## probe runner mechanics (`kind: "probe"`)
 

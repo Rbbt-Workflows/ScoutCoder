@@ -211,4 +211,56 @@ class TestPathKindContractFixes < Test::Unit::TestCase
     assert_equal 'entity_property/demo_widget/demo_widget.tag_palette.rb', fwd,
                  'authority check (tmp entity_property tier uses the doubled filename)'
   end
+
+  # ------------------------------------------- B1: alias resolution
+  # (v3 consolidation) Path normalization is owned by the generic Scout-AI  # (v3 consolidation) Path normalization is owned by the generic Scout-AI
+  # Path Engine and the fix IS installed in this environment: a single
+  # trailing declared extension is accepted as an alias of the canonical
+  # extensionless virtual path (the SAME resource and receipt identity),
+  # and a doubled extension is rejected with a bounded diagnostic that
+  # names the canonical spelling (engine path_canonical). The v3 evidence
+  # (06 log lines 487-488 and 570-582: the double-.rb path_write and the
+  # failed path_rename) was this engine defect, not a kind defect. These
+  # tests pin the corrected behaviour through the engine surface on a
+  # sandboxed kind, so a per-kind suffix workaround can never be
+  # re-justified by a local regression.
+  def test_single_trailing_declared_extension_resolves_as_alias
+    Dir.chdir(@sandbox)
+    sandbox_kind!('entity')
+    write_draft('entity', 'gene', "module Gene\n  extend Entity\nend\n")
+    canonical = @agent.resolve_path('entity', 'gene', 'tmp').to_s
+    aliased = @agent.resolve_path('entity', 'gene.rb', 'tmp').to_s
+    assert_equal canonical, aliased,
+                 'a single trailing declared extension must resolve to the canonical resource'
+    assert File.file?(canonical), 'the canonical physical file must exist'
+  end
+
+  def test_doubled_extension_is_rejected_naming_the_canonical_path
+    Dir.chdir(@sandbox)
+    sandbox_kind!('entity')
+    write_draft('entity', 'gene', "module Gene\n  extend Entity\nend\n")
+    error = assert_raise(ParameterException) do
+      @agent.resolve_path('entity', 'gene.rb.rb', 'tmp')
+    end
+    assert_include error.message, 'repeats the .rb extension'
+    assert_include error.message, '"gene"',
+                   'the diagnostic must name the canonical virtual path'
+  end
+
+  def test_rename_accepts_the_single_suffixed_alias
+    # v3 field failure (06 log lines 570-582): rename addressed through the
+    # suffixed spelling failed with a source-not-found error under the old
+    # engine. With the installed engine fix the alias resolves and the
+    # rename succeeds with no per-kind workaround.
+    Dir.chdir(@sandbox)
+    sandbox_kind!('entity')
+    write_draft('entity', 'gene', "module Gene\n  extend Entity\nend\n")
+    h = { 'kind' => 'entity', 'path' => 'gene.rb',
+          'name' => 'gene_renamed.rb' }
+    @agent.other_options[:tools]['path_rename'].first.call('path_rename', h)
+    assert File.file?(File.join(kind_root('entity'), 'gene_renamed.rb')),
+           'rename via the suffixed alias must succeed'
+    refute File.file?(File.join(kind_root('entity'), 'gene.rb.rb')),
+           'no malformed double-suffixed artifact may be created'
+  end
 end

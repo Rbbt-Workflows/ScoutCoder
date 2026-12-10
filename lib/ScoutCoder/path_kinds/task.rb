@@ -220,20 +220,25 @@ module ScoutCoder
           end
         RUBY
 
-        out, err, status = Open3.capture3(RbConfig.ruby, '-e', script,
-                                          chdir: root_dir)
-        if status.success?
+        out, err, status, timed_out = ScoutCoder::NativeChild.run(RbConfig.ruby, '-e', script, chdir: root_dir)
+        if timed_out
+          raise ParameterException, "smoke: task '#{path}' failed at stage=timeout (120 seconds)"
+        end
+        if status&.success? && out.lines.any? { |line| line.start_with?('SMOKE_OK ') }
           {'ok' => true, 'kind' => 'task', 'op' => 'smoke',
            'path' => path, 'location' => location, 'task' => task_name,
            'stage' => 'construct', 'executed' => false,
            'exit_status' => status.exitstatus,
+           'execution_environment' => 'trusted_native_child',
+           'verification_scope' => 'explicit_source_load',
+           'checkout_root' => root_dir.to_s,
            'stdout' => out, 'stderr' => err}
         else
           fail_line = (out.lines + err.lines).collect(&:strip).reverse.find do |line|
             line.start_with?('SMOKE_FAIL')
           end
-          detail = fail_line ? "failed at #{fail_line.sub('SMOKE_FAIL ', '')}" :
-                               "failed with exit #{status.exitstatus}: #{(out + err).strip[0, 300]}"
+          detail = fail_line ? "failed at #{ScoutCoder::NativeChild.concise_error(fail_line.sub('SMOKE_FAIL ', ''))}" :
+                               "failed with exit #{status&.exitstatus}: #{(out + err).strip[0, 300]}"
           raise ParameterException,
                 "smoke: task '#{path}' (task #{task_name}) #{detail}"
         end

@@ -1,4 +1,5 @@
 require 'json'
+require_relative '../native_child'
 
 module ScoutCoder
 
@@ -32,7 +33,7 @@ module ScoutCoder
     end
     loaded = Workflow.workflows.find { |candidate| candidate.to_s == workflow.to_s }
     return loaded if loaded
-    Workflow.require_workflow(workflow.to_s)
+    Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false') { Workflow.require_workflow(workflow.to_s) }
   end
 
   # Bounded wrapper around managed_workflow: keeps the resolution order in
@@ -43,7 +44,7 @@ module ScoutCoder
     raise ParameterException, 'workflow is required' if workflow.nil? || workflow.to_s.strip.empty?
     begin
       managed_workflow(workflow)
-    rescue ScoutException, RuntimeError => error
+    rescue ScoutException, RuntimeError, ScriptError => error
       message = error.message.to_s
       message = "#{message[0, 200]}..." if message.length > 200
       raise ParameterException, "Workflow '#{workflow}' is not available to ScoutCoder: #{message}. Known workflows are already-loaded ones, an existing workflow file or directory path, or tmp/workflows/<name> under the project root."
@@ -167,9 +168,9 @@ module ScoutCoder
     end
   end
 
-  input :workflow, :string, 'Workflow name to inspect', nil, required: true
+  input :workflow, :string, 'Workflow name or checkout path to inspect', nil, required: true, nofile: true
   input :compact, :boolean, 'Return only the sorted task names, without descriptions, input contracts or dependency metadata', false
-  input :task_prefix, :string, 'Only include task names starting with this prefix', nil
+  input :task_prefix, :string, 'Only include task names starting with this prefix', nil, nofile: true
   task :list_tasks => :json do |workflow, compact, task_prefix|
     wf = bounded_workflow(workflow)
     pairs = wf.tasks.sort_by { |name, _task| name.to_s }
@@ -194,8 +195,8 @@ module ScoutCoder
     end
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   task :task_inputs => :json do |workflow, task|
     wf, definition = managed_task(workflow, task)
     { workflow: wf.to_s, task: task.to_s, description: definition.description.to_s,
@@ -204,8 +205,8 @@ module ScoutCoder
       recursive_inputs: (definition.recursive_inputs || []).map { |input| describe_task_input(input) } }
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   task :task_code => :json do |workflow, task|
     wf, definition = managed_task(workflow, task)
     source = task_source_location(definition)
@@ -226,8 +227,8 @@ module ScoutCoder
       source_text: content, unavailable_reason: unavailable_reason }
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   task :task_dependencies => :json do |workflow, task|
     wf, definition = managed_task(workflow, task)
     dependencies = task_dependency_metadata(definition)
@@ -239,42 +240,58 @@ module ScoutCoder
       unsupported: !definition.respond_to?(:deps) }
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
-  input :clean, :boolean, 'Clean the job cache before execution', false
+  input :clean, :boolean, 'Explicitly clean a persisted target job before execution; never applicable to exec-exported live operations', false
   task :debug_task => :json do |workflow, task, inputs, clean|
     result = { workflow: workflow.to_s, task: task.to_s, inputs: {}, status: 'error',
-               output: nil, job_path: nil, short_path: nil, time_elapsed: nil, total_time_elapsed: nil, cache_replay: nil, error: nil }
+               output: nil, job_path: nil, short_path: nil, time_elapsed: nil, total_time_elapsed: nil, cache_replay: nil, execution_mode: nil, error: nil }
     begin
       wf, definition = managed_task(workflow, task)
       provided = managed_inputs(inputs)
       result[:inputs] = provided.each_with_object({}) { |(key, value), hash| hash[key.to_s] = value }
       check_task_inputs(definition, task, provided)
+      # Use the same execution distinction as LLM.call_workflow: the
+      # workflow's export declaration, not a local list of task names.
+      # An exec-exported operation has no persisted result to replay or clean.
+      live = wf.exec_exports.include?(task.to_sym)
+      result[:execution_mode] = live ? 'live_exec' : 'persisted_job'
+      if live && clean
+        raise ParameterException, 'clean is not applicable to an exec-exported operation'
+      end
       step = wf.job(task.to_sym, nil, provided)
-      result[:job_path] = step.path.to_s if step.respond_to?(:path)
-      result[:short_path] = step.short_path.to_s if step.respond_to?(:short_path)
-      previously_done = step.respond_to?(:done?) && step.done?
-      step.clean if clean && step.respond_to?(:clean)
-      previously_done = false if clean
-      result[:cache_replay] = !!previously_done
-      result[:output] = step.run
-      info = step.info rescue {}
-      result[:status] = (info[:status] || (step.done? ? 'done' : 'unknown')).to_s
-      result[:time_elapsed] = info[:time_elapsed]
-      result[:total_time_elapsed] = info[:total_time_elapsed]
+      if live
+        result[:output] = step.exec
+        result[:status] = 'done'
+        result[:cache_replay] = false
+      else
+        result[:job_path] = step.path.to_s if step.respond_to?(:path)
+        result[:short_path] = step.short_path.to_s if step.respond_to?(:short_path)
+        previously_done = step.respond_to?(:done?) && step.done?
+        step.clean if clean && step.respond_to?(:clean)
+        previously_done = false if clean
+        result[:cache_replay] = !!previously_done
+        result[:output] = step.run
+        info = step.info rescue {}
+        result[:status] = (info[:status] || (step.done? ? 'done' : 'unknown')).to_s
+        result[:time_elapsed] = info[:time_elapsed]
+        result[:total_time_elapsed] = info[:total_time_elapsed]
+      end
     rescue StandardError => error
-      result[:error] = { class: error.class.name, message: error.message }
+      result[:error] = { class: error.class.name, message: ScoutCoder::NativeChild.concise_error(error.message) }
       begin
-        result[:status] = step.info[:status].to_s if step && step.info[:status]
+        # A stale successful job receipt must not mask a failed invocation.
+        result[:job_status] = step.info[:status].to_s if result[:execution_mode] == 'persisted_job' && step && step.info[:status]
+        result[:status] = 'error'
       rescue StandardError
       end
     end
     result
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
   task :job_info => :json do |workflow, task, inputs|
     wf, _definition = managed_task(workflow, task)
@@ -288,8 +305,8 @@ module ScoutCoder
       messages: info[:messages] || [], exception: info[:exception] }
   end
 
-  input :workflow, :string, 'Workflow name'
-  input :task, :string, 'Task name'
+  input :workflow, :string, 'Workflow name or checkout path', nil, nofile: true
+  input :task, :string, 'Task name', nil, nofile: true
   input :inputs, :text, 'JSON object string mapping task input names to values, e.g. {"input_name": "value"}', {}
   task :job_status => :json do |workflow, task, inputs|
     wf, _definition = managed_task(workflow, task)
@@ -303,6 +320,6 @@ module ScoutCoder
       exception: info[:exception] }
   end
 
-  export :list_tasks, :task_inputs, :task_code, :task_dependencies
+  export_exec :list_tasks, :task_inputs, :task_code, :task_dependencies
   export_exec :debug_task, :job_info, :job_status
 end

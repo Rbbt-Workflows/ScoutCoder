@@ -468,6 +468,26 @@ module ScoutCoder
       expanded.start_with?(root + File::SEPARATOR) ? expanded.delete_prefix(root + File::SEPARATOR) : value
     end
 
+    # Use the project being operated on, not the ScoutCoder installation.
+    # A caller may explicitly select a checkout when inspecting its source
+    # candidates. This does not load it or establish that a definition came
+    # from that checkout.
+    def inspection_root(root = nil)
+      return File.realpath(root.to_s) unless root.nil? || root.to_s.empty?
+      current_checkout_root || project_root
+    end
+
+    def current_checkout_root
+      current = File.expand_path(Dir.pwd)
+      loop do
+        return File.realpath(current) if File.file?(File.join(current, 'workflow.rb'))
+        parent = File.dirname(current)
+        break if parent == current
+        current = parent
+      end
+      nil
+    end
+
     def entity_source_metadata(entity, root)
       constant = entity.name.to_s
       entity_dir = File.join(root, 'share', 'entities')
@@ -479,9 +499,17 @@ module ScoutCoder
              else
                entity_name_from_constant(constant)
              end
-      property_dir = File.join(root, 'share', 'entity_properties', name)
-      property_files = File.directory?(property_dir) ? Dir.glob(File.join(property_dir, '**', '*.rb')).sort : []
-      { name: name, definition: definition_files.empty? ? nil : checkout_path(definition_files.first, root),
+      # A promoted file is not necessarily wired; these are source candidates,
+      # not evidence that the current registry loaded the file.
+      promoted_definitions = Dir.glob(File.join(root, 'lib', '*', 'entity', '*.rb')).sort.select do |path|
+        constant_name(File.basename(path, '.rb')) == constant
+      end
+      definition = definition_files.first || (promoted_definitions.first if promoted_definitions.length == 1)
+      name = File.basename(definition, '.rb') if definition && definition_files.empty?
+      property_dirs = [File.join(root, 'share', 'entity_properties', name)]
+      property_dirs.concat(promoted_definitions.map { |path| File.join(File.dirname(path), File.basename(path, '.rb')) })
+      property_files = property_dirs.uniq.flat_map { |dir| Dir.glob(File.join(dir, '**', '*.rb')) }.uniq.sort
+      { name: name, definition: checkout_path(definition, root),
         property_files: property_files.map { |path| checkout_path(path, root) } }
     end
 

@@ -186,7 +186,7 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
     # Pinned rule (WO5): an explicit-root reload_workflow job executed via
     # debug_task WITHOUT clean replays the cached job when one exists; clean
     # forces exactly one fresh execution.
-    reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx)
+    reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx, 'full_report' => true)
     reload_job.clean
     report = reload_job.run
     assert_equal true, report['ok'], report.inspect
@@ -268,7 +268,7 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
 
     # 4. exactly ONE explicit reload (documented invocation: clean forces a
     # fresh execution rather than replaying a persisted job).
-    reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx)
+    reload_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx, 'full_report' => true)
     reload_job.clean
     report = reload_job.run
     assert_equal true, report['ok'], report.inspect
@@ -427,8 +427,10 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
                  agent.resolve_path('test_file', 'entity_property/Gene/onset', 'tmp').to_s
     assert_equal File.join(@fx, 'test', 'PairFx', 'entity', 'Gene', 'test_onset.rb'),
                  agent.resolve_path('test_file', 'entity_property/Gene/onset', 'project').to_s
-    assert_equal File.join(@fx, 'test', 'PairFx', 'entity', 'Gene', 'test_Gene.onset.rb'),
-                 agent.resolve_path('test_file', 'entity_property/Gene/Gene.onset', 'project').to_s
+    error = assert_raise(ParameterException) do
+      agent.resolve_path('test_file', 'entity_property/Gene/Gene.onset', 'project')
+    end
+    assert_match(/bare snake_case property/, error.message)
 
     # Promote the paired test; the shared hook reloads the fixture (valid
     # workflow.rb) and the result reports success.
@@ -598,7 +600,10 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
       ScoutCoder.job(:debug_task, nil,
                      'workflow' => 'ScoutCoder',
                      'task' => 'reload_workflow',
-                     'inputs' => JSON.generate('root' => @fx),
+                     # full_report: the proof-of-freshness assertion below
+                 # needs the purged inventory, which the compact default
+                 # receipt (B2) replaces with purged_count.
+                 'inputs' => JSON.generate('root' => @fx, 'full_report' => true),
                      'clean' => clean).run
     end
 
@@ -611,7 +616,7 @@ class TestPromotionReloadDeferral < Test::Unit::TestCase
     # WO5 gate finding), and the direct job's digest is root-keyed on both,
     # so clean+run always executes fresh here. This seed call is itself the
     # calibration proof: 1 mark == 1 execution on THIS engine.
-    seed_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx)
+    seed_job = ScoutCoder.job(:reload_workflow, nil, 'root' => @fx, 'full_report' => true)
     seed_job.clean
     seed = seed_job.run
     assert_equal true, seed['ok'], seed.inspect

@@ -113,12 +113,12 @@ engine-level semantics in scout-ai `doc/developer/Sandbox.md` § "1. Is
 this tool sandboxed?" and `doc/developer/PathEngine.md` § "8. Callback
 contract and trust boundary".
 
-`debug_task` executes a normal Scout workflow job. Use it to test task
+`debug_task` invokes a workflow task according to its export mode. Use it to test task
 behavior through Scout's standard execution path, not to try to perform
 arbitrary file operations through a file-oriented tool. Do not assume
 `debug_task` is OS-sandboxed unless a separate runtime boundary explicitly
-establishes that. `debug_task` returns whether a result was replayed; pass
-`clean: true` when the addressed job must be recomputed.
+establishes that. `debug_task` reports whether a persisted result was already present; use
+`clean: true` only for an authorized recomputation of that persisted job.
 
 The distinction can avoid misleading sandbox-related failures: a test that
 needs ordinary workflow loading or runtime behavior should be run by
@@ -135,37 +135,24 @@ sufficient evidence of correctness.
 ## Running a task directly
 
 `debug_task` takes `workflow`, `task`, JSON text in `inputs` (default `{}`),
-and `clean` (default `false`). It executes synchronously and returns
-status, output, job path, replay status, and captured error. Inspect inputs
-and dependencies before execution when the task contract is not obvious:
+and `clean` (default `false`). It uses the target workflow's export mode.
+An `export_exec` task runs live and produces no persisted job; another task
+uses ordinary persisted Scout job execution. For example, inspect a live
+registry through the generic route:
 
 ```ruby
 ScoutCoder.job(:task_inputs, nil,
-  workflow: 'Workspace',
-  task: 'read'
-).run
-
-ScoutCoder.job(:debug_task,
-  workflow: 'Workspace',
-  task: 'read',
-  inputs: '{"path":"README.md"}',
-  clean: true
-).run
+  workflow: 'ScoutCoder', task: 'list_entities').exec
+ScoutCoder.job(:debug_task, nil,
+  workflow: 'ScoutCoder', task: 'list_entities',
+  inputs: '{"compact":true}').exec
 ```
 
-(The example workflow is `Workspace`; the same call shape works for any
-loadable workflow. It uses a maintained workflow on purpose — ComputerUse,
-which older examples cited, is deprecated.)
-
-Use `job_info` or `job_status` when you already know the workflow, task,
-and inputs for an existing job and only need to inspect it.
-
-**Where job outputs land.** `debug_task` jobs persist under the checkout's
-`var/jobs/<Workflow>/<task>/<id>/` (relative to the project root of the
-workflow that ran the job); the result receipt returns the job path, its
-short path, and the replay status. Inspect without re-running via
-`job_info`/`job_status`, and pass `clean: true` when a recompute is
-required instead of hunting for outputs by hand.
+The outer ScoutCoder inspection/execution tasks are themselves live exports;
+use `.exec` for their native invocation. For a persisted computation retain
+`job_path` and inspect `job_info` or `job_status` without re-running it.
+`clean: true` is only for a persisted job whose replacement is authorized.
+The pre-run `cache_replay` flag is not a full computation provenance record.
 
 ## Documentation during promotion
 

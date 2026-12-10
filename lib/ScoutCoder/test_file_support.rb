@@ -21,6 +21,7 @@
 # group, wait up to 10s, KILL it if still alive.
 require 'open3'
 require 'rbconfig'
+require_relative 'native_child'
 
 module ScoutCoder
   module TestFileSupport
@@ -42,7 +43,7 @@ module ScoutCoder
     def self.normalize_timeout(value, what = 'timeout_seconds')
       return FILE_TIMEOUT if value.nil?
       n = begin
-        Integer(value)
+        Integer(value).tap { |integer| raise ArgumentError if value.is_a?(Numeric) && value != integer }
       rescue ArgumentError, TypeError
         nil
       end
@@ -60,10 +61,9 @@ module ScoutCoder
     class << self
       # Run ONE test file in a fresh child process. `file` is an absolute
       # path inside the current checkout. Returns a result hash with the
-      # four guide §4 exit classes:
-      #   passed / failed  -> the file loaded and its tests RAN (ok: true)
-      #   unloadable       -> LoadError, syntax error, or no test ran (ok: false)
-      #   timed_out        -> exceeded timeout_seconds (ok: false)
+      # per-file receipt classes. `ran` means a test summary was observed;
+      # `passed` means a nonempty suite succeeded. Empty discovery, loader
+      # failure, other execution failure, signal and timeout stay distinct.
       def run_file(file, timeout_seconds: FILE_TIMEOUT)
         timeout_seconds = normalize_timeout(timeout_seconds)
         agent = Thread.current[:scoutcoder_run_agent]
@@ -72,20 +72,33 @@ module ScoutCoder
           return run_python_file(file, timeout_seconds: timeout_seconds.to_i, agent: agent)
         end
 
-        out, err, status, timed_out, checkout = run_child(file, timeout_seconds: timeout_seconds.to_i, agent: agent)
+        out, err, status, timed_out, checkout, load_stage, phase = run_child(file, timeout_seconds: timeout_seconds.to_i, agent: agent)
         summary = out.to_s.lines.reverse.lazy.map(&:strip).detect { |l| l =~ SUMMARY_RE }
-        tests = summary ? Regexp.last_match(1).to_i : 0
-        if timed_out || status.nil? || status.signaled?
-          klass = 'timeout'
-        elsif summary
-          klass = status.success? ? 'clean_pass' : 'assertion_failure'
-        else
-          klass = 'load_error'
-        end
+        counts = summary && SUMMARY_RE.match(summary)
+        tests = counts ? counts[1].to_i : 0
+        klass = if timed_out
+                  'timeout'
+                elsif status.nil?
+                  'execution_error'
+                elsif status.signaled?
+                  'signaled'
+                elsif load_stage != 'workflow_loaded'
+                  'load_error'
+                elsif summary && tests.positive?
+                  status.success? && counts[3].to_i.zero? && counts[4].to_i.zero? ? 'clean_pass' : 'assertion_failure'
+                elsif status.success? && phase == 'artifact_returned'
+                  'no_tests'
+                else
+                  'execution_error'
+                end
 
-        tests = 0 if klass == 'load_error' || klass == 'timeout'
+        tests = 0 unless %w[clean_pass assertion_failure].include?(klass)
         {'file' => file,
          'workflow_loaded' => checkout.to_s,
+         'workflow_load_status' => load_stage,
+         'artifact_load_status' => phase,
+         'execution_environment' => 'trusted_native_child',
+         'signal' => status&.termsig,
          'exit_class' => klass,
          'exit_status' => status ? status.exitstatus : nil,
          'passed' => klass == 'clean_pass',
@@ -93,9 +106,19 @@ module ScoutCoder
          'ok' => %w[clean_pass assertion_failure].include?(klass),
          'timed_out' => klass == 'timeout',
          'tests' => tests,
+         'assertions' => counts && counts[2].to_i,
+         'failures' => counts && counts[3].to_i,
+         'errors' => counts && counts[4].to_i,
          'summary' => summary,
          'stdout' => out,
          'stderr' => err}
+      rescue SystemCallError, IOError => error
+        {'file' => file.to_s, 'workflow_load_status' => 'not_started',
+         'execution_environment' => 'trusted_native_child',
+         'exit_class' => 'execution_error', 'exit_status' => nil,
+         'passed' => false, 'ran' => false, 'ok' => false, 'timed_out' => false,
+         'tests' => 0, 'summary' => nil, 'stdout' => '',
+         'stderr' => NativeChild.concise_error("#{error.class}: #{error.message}")}
       end
 
       # Run EVERY test file under an absolute directory (recursive). Empty
@@ -162,57 +185,36 @@ module ScoutCoder
         }
         argv = [PYTHON, '-m', 'unittest', module_name]
 
-        out_r, out_w = IO.pipe
-        err_r, err_w = IO.pipe
-        pid = Process.spawn(env, *argv, chdir: File.dirname(file),
-                            out: out_w, err: err_w, pgroup: true)
-        out_w.close
-        err_w.close
-
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_seconds
-        status = nil
-
-        timed_out = false
-        loop do
-          _, status = Process.waitpid2(pid, Process::WNOHANG)
-          break if status
-
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            timed_out = true
-            status = term_group(pid)
-            status = reap(pid) if status.nil?
-            break
-          end
-
-          sleep 0.1
-        end
-
-        out = Thread.new { out_r.read }.value
-        err = Thread.new { err_r.read }.value
-        out_r.close
-        err_r.close
+        out, err, status, timed_out = NativeChild.run(*argv, env: env, chdir: File.dirname(file),
+                                                      timeout_seconds: timeout_seconds)
 
         combined = out.to_s + "\n" + err.to_s
         summary = combined.lines.reverse.lazy.map(&:strip).detect { |l| l =~ PYTHON_SUMMARY_RE }
-        tests = summary ? Regexp.last_match(1).to_i : 0
+        tests = summary ? PYTHON_SUMMARY_RE.match(summary)[1].to_i : 0
         verdict = combined.lines.map(&:strip).detect { |l| l =~ PYTHON_VERDICT_RE }
         verdict &&= verdict.strip
 
-        if timed_out || status.nil? || status.signaled?
-          klass = 'timeout'
-        elsif tests.zero?
-          # exit 5 ("NO TESTS RAN") or a file that never reached the runner
-          # (import error surfaces as errors>=1 with tests>0; a file with
-          # zero discovered tests is a load_error, not a pass).
-          klass = 'load_error'
-        else
-          klass = status.success? ? 'clean_pass' : 'assertion_failure'
-        end
+        klass = if timed_out
+                  'timeout'
+                elsif status.nil?
+                  'execution_error'
+                elsif status.signaled?
+                  'signaled'
+                elsif !summary || combined.include?('Failed to import test module:')
+                  'load_error'
+                elsif tests.zero?
+                  'no_tests'
+                else
+                  status.success? ? 'clean_pass' : 'assertion_failure'
+                end
 
-        tests = 0 if klass == 'timeout'
+        tests = 0 unless %w[clean_pass assertion_failure].include?(klass)
 
         {'file' => file,
          'workflow_loaded' => checkout.to_s,
+         'workflow_load_status' => 'not_applicable_python',
+         'execution_environment' => 'trusted_native_child',
+         'signal' => status&.termsig,
          'exit_class' => klass,
          'exit_status' => status ? status.exitstatus : nil,
          'passed' => klass == 'clean_pass',
@@ -269,8 +271,8 @@ module ScoutCoder
       #
       # Empty discovery is a ParameterException (guide: no silent no-op).
       def run_for_agent(agent, target, args)
-        scope = args.fetch('scope', 'file')
-        timeout = normalize_timeout(args['timeout_seconds'])
+        scope = args['scope'] || 'file'
+        timeout = normalize_timeout(args['timeout_seconds'] || (scope == 'suite' ? SUITE_TIMEOUT : FILE_TIMEOUT))
         # Carry the agent (engine kind registration) into run_file so the
         # child-checkout anchor can consult the pinned kind roots (foreign
         # incorporation regime). Thread-local because run_file's signature
@@ -298,75 +300,27 @@ module ScoutCoder
           unless File.directory?(target.to_s)
             raise ParameterException, "path_run: '#{target}' is not a directory"
           end
-          files = discover(target.to_s)
+          if agent
+            kind, _roots, location = registered_selection(agent, target, args, root_only: false)
+            files = discover_location(target.to_s, location)
+            authorize_selection!(agent, kind, location, _roots.fetch(location), files)
+          else
+            files = discover(target.to_s)
+          end
           raise ParameterException, "path_run: no test files found under #{target}" if files.empty?
           wrap_result(scope, files.collect { |f| run_file(f, timeout_seconds: timeout || DIRECTORY_TIMEOUT) }, target)
         when 'suite'
-          # Round-11 conformance: the engine now authorizes the primary
-          # custom-operation target against the DISPATCHED kind's pinned
-          # root (path_authorize!), so suite scope must enumerate the same
-          # kind the dispatcher resolved — derived from `target` (the
-          # resolved tmp root, '.' maps to the location root) instead of
-          # resolving through the hard-coded 'test_file' name, which a
-          # differently-named kind copy (the suite's empty probe, a foreign
-          # incorporation) would deny or mis-enumerate.
-          # resolve_path appends the kind extension even to the root
-          # selector ('.' -> '<root>/.rb'), so recover the actual directory:
-          # the resolved target itself when it IS a directory, else its
-          # dirname with a trailing extension stripped.
-          # Round-14 fix (found running the production suite in a checkout
-          # without share/test drafts): resolve('.') may return the tmp root
-          # itself; when that directory does not exist the old dirname()
-          # fallback enumerated the PARENT (share/), sweeping unrelated
-          # trees (share/probes) into the suite. Recover a root ONLY when it
-          # is actually a directory; a nonexistent tmp location simply
-          # contributes no files.
-          t = target.to_s
-          # Identity is directory-independent (a checkout without share/test
-          # drafts is still the production registration); ENUMERATION of the
-          # tmp side additionally requires the directory to exist.
-          identity_root = File.directory?(t) ? t : t.sub(/\.rb\z/, '')
-          tmp_root = File.directory?(identity_root) ? identity_root : nil
-          # Project root: the DISPATCHED kind's own project root when the
-          # target's tmp root differs from the production 'test_file' tmp
-          # root (probe copies, foreign incorporations — enumerating the
-          # production tree there would both mis-report and mask the
-          # intended empty/discovery error), else the production project
-          # root (single-registration flow).
-          prod_tmp = begin
-            agent.resolve_path('test_file', '.', 'tmp').to_s
-          rescue StandardError
-            nil
-          end
-          proj_root =
-            if prod_tmp && File.expand_path(identity_root) == File.expand_path(prod_tmp)
-              begin
-                agent.resolve_path('test_file', '.', 'project').to_s
-              rescue StandardError
-                nil
-              end
-            else
-              sibling = File.expand_path('../../test', tmp_root)
-              File.directory?(sibling) ? sibling : nil
-            end
-          roots = [tmp_root, proj_root].compact.select { |r| File.directory?(r) }
-          # Round 11 (python tier): suite scope also enumerates the kind's
-          # python location root (python/test, legacy scout-rig home) when
-          # the DISPATCHED kind declares one, so a whole-suite run covers
-          # the Python tier too. Derived from the same agent surfaces as
-          # the tmp/project pair; absent kind definitions (no agent, or a
-          # probe copy without the root) contribute nothing.
-          py_root =
-            begin
-              agent.resolve_path('test_file', '.', 'python').to_s
-            rescue StandardError
-              nil
-            end
-          roots << py_root if py_root && File.directory?(py_root)
-          roots = roots.uniq
-          raise ParameterException, 'path_run: no test directories found for suite scope' if roots.empty?
-
-          files = roots.flat_map { |r| discover(r) }.sort.uniq
+          # A suite is the selected registration's declared roots, not
+          # the siblings of the selected physical path. This holds for
+          # tmp/project/python selectors, missing draft roots and copies.
+          kind, roots, _location = registered_selection(agent, target, args, root_only: true)
+          files = roots.flat_map do |location, root|
+            next [] unless File.directory?(root)
+            agent.path_authorize!(kind, root, location, mode: :read)
+            selected = discover_location(root, location)
+            authorize_selection!(agent, kind, location, root, selected)
+            selected
+          end.sort.uniq
           raise ParameterException, 'path_run: no test files found for suite scope' if files.empty?
 
           wrap_result(scope, files.collect { |f| run_file(f, timeout_seconds: timeout || SUITE_TIMEOUT) }, target)
@@ -376,6 +330,65 @@ module ScoutCoder
       end
 
       private
+
+      # The current custom-operation adapter may strip kind/location. In
+      # that case use the already resolved, authorized target to identify
+      # one registered test kind. Never guess a sibling checkout; an
+      # ambiguous registration needs the engine to preserve its identity.
+      def registered_selection(agent, target, args, root_only:)
+        unless agent && agent.respond_to?(:path_kind_registry)
+          raise ParameterException, 'path_run: suite/directory selection requires a registered test kind'
+        end
+        kinds = args['kind'] ? [args['kind']] : agent.path_kind_registry.keys
+        absolute = File.expand_path(target.to_s)
+        matches = kinds.filter_map do |kind|
+          definition = agent.path_kind_definition(kind)
+          next unless definition.dig('operations', 'path_run') && definition.fetch('locations', []).include?('project')
+          roots = definition.fetch('locations').to_h do |location|
+            root = definition.fetch('roots').fetch(location)
+            # Roots are pinned by the engine; Path values may require
+            # resolving the current mapping before comparison.
+            root = Path.setup(root.to_s).find(:current) unless root.to_s.start_with?('/')
+            [location, File.expand_path(root.to_s)]
+          end
+          selected = roots.select do |location, root|
+            next false if args['location'] && args['location'].to_s != location
+            if root_only
+              # Generic (hookless) kind copies may resolve '.' to
+              # '<root>/.rb'. Match only that exact selector spelling.
+              absolute == root || absolute == File.join(root, '.rb')
+            else
+              absolute == root || absolute.start_with?(root + File::SEPARATOR)
+            end
+          end
+          next if selected.empty?
+          if selected.length > 1
+            raise ParameterException, 'path_run: target matches multiple locations; specify location explicitly'
+          end
+          [kind, roots, selected.keys.first]
+        end
+        if matches.length != 1
+          raise ParameterException, "path_run: expected one registered test kind for #{target}, found #{matches.length}; cannot infer suite/directory scope"
+        end
+        matches.first
+      end
+
+      def discover_location(root, location)
+        pattern = case location
+                  when 'tmp' then '**/*.rb'
+                  when 'project' then '**/test_*.rb'
+                  when 'python' then 'test_*.py'
+                  else raise ParameterException, "path_run: unknown test location #{location.inspect}"
+                  end
+        Dir.glob(File.join(root, pattern)).select { |file| File.file?(file) }.sort
+      end
+
+      def authorize_selection!(agent, kind, location, root, files)
+        files.each do |file|
+          ScoutCoder.path_kind_assert_test_file_containment!(file, root, file, location)
+          agent.path_authorize!(kind, file, location, mode: :read)
+        end
+      end
 
       # Report only exact, readable counterparts of a missing file. The engine
       # may remove the kind from custom-operation arguments. Confirm the target
@@ -436,7 +449,6 @@ module ScoutCoder
       # makes the child its own process-group leader so the negative-pid
       # signal reaches the whole tree.
       def run_child(file, timeout_seconds:, agent: nil)
-        loader = '$LOAD_PATH.unshift(File.expand_path("lib", Dir.pwd)); require "./workflow"; load ARGV.fetch(0)'
         # Anchor contract (see ScoutCoder.child_checkout): the child loads
         # the workflow.rb of the project checkout that OWNS this test file.
         # `file` is the resolved absolute target; `agent` (when present,
@@ -454,68 +466,9 @@ module ScoutCoder
                      ScoutCoder::PATH_KIND_ROOT
                    end
 
-        out_r, out_w = IO.pipe
-        err_r, err_w = IO.pipe
-        pid = Process.spawn(RbConfig.ruby, '-e', loader, file.to_s,
-                            chdir: checkout.to_s, out: out_w, err: err_w,
-                            pgroup: true)
-        out_w.close
-        err_w.close
-
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_seconds
-        status = nil
-
-        timed_out = false
-        loop do
-          _, status = Process.waitpid2(pid, Process::WNOHANG)
-          break if status
-
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            timed_out = true
-            status = term_group(pid)
-            status = reap(pid) if status.nil?
-            break
-          end
-
-          sleep 0.1
-        end
-
-        out = Thread.new { out_r.read }.value
-        err = Thread.new { err_r.read }.value
-        out_r.close
-        err_r.close
-
-        [out, err, status, timed_out, checkout]
-      end
-
-      # After term_group's KILL fallback the child is a zombie until reaped;
-      # a short blocking wait collects it without erroring when it is gone.
-      def reap(pid)
-        Process.waitpid2(pid).last
-      rescue Errno::ECHILD, Errno::ESRCH
-        nil
-      end
-
-      def term_group(pid)
-        begin
-          Process.kill('TERM', -pid)
-        rescue Errno::ESRCH, Errno::EPERM
-          nil
-        end
-        grace_end = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TERM_GRACE
-        loop do
-          _, status = Process.waitpid2(pid, Process::WNOHANG)
-          return status if status
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > grace_end
-            begin
-              Process.kill('KILL', -pid)
-            rescue Errno::ESRCH, Errno::EPERM
-              nil
-            end
-            return nil
-          end
-          sleep 0.1
-        end
+        out, err, status, timed_out, load_stage, phase = NativeChild.run_workflow_file(
+          file, checkout: checkout, timeout_seconds: timeout_seconds, test_file: true)
+        [out, err, status, timed_out, checkout, load_stage, phase]
       end
     end
   end

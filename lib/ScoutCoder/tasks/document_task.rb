@@ -39,16 +39,18 @@ module ScoutCoder
   end
 
   task :document_task => :string do |task_name, documentation|
-    readme_path = File.expand_path('../../../README.md', __dir__)
+    checkout = EntityDefinitionSupport.current_checkout_root
+    raise ParameterException, 'No owning workflow.rb found from the current working directory' unless checkout
+    readme_path = File.join(checkout, 'README.md')
     unless File.file?(readme_path)
       raise ParameterException, "README.md not found at #{readme_path}"
     end
     original = File.read(readme_path)
     updated = TaskReadme.replace_task_entry(original, task_name, documentation)
-    File.write(readme_path, updated)
+    File.write(readme_path, updated) unless original == updated
     "Documented #{task_name} in #{readme_path}"
   end
 
-export :document_task
+export_exec :document_task
 
 end

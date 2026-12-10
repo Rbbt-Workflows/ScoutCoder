@@ -21,7 +21,10 @@ roots are pinned to absolute paths at registration.
 Virtual paths are relative to the selected kind's root. Do not include the
 physical root prefix or the `.rb` or `.py` extension. For example, use
 `greet_user`, not `share/tasks/greet_user.rb`. Entity-property paths are nested
-as `<Type>/<property>`. The physical paths below are for locating files with
+as `<Type>/<property>`. A property test uses `entity_property/AGSTF/sign_profile`, never
+`entity_property/AGSTF/AGSTF.sign_profile`. Previously misnamed physical
+files should be renamed using Workspace; the virtual mapping rejects dotted
+property components. The physical paths below are for locating files with
 Workspace, not for addressing them with path tools.
 
 `.` selects a root for enumeration (`path_list`) or a test suite (`path_run`);
@@ -148,7 +151,7 @@ Re-run the saved probe unchanged:
 path_run(kind: "probe", path: "hello_probe")
 ```
 
-Run an individual test or the project-side suite:
+Run an individual test or the registered suite:
 
 ```
 path_run(kind: "test_file", path: "entity_property/Gene/onset")
@@ -161,7 +164,10 @@ path_run(kind: "test_file", path: ".", scope: "suite", location: "project")
 `scope` controls discovery: `file` (default) runs one file, `directory` runs
 files below a path prefix, and `suite` selects the suite. Test locations are
 `tmp` (default), `project` and `python`; use `location` to select the side
-when needed. Suite discovery supports all three locations. The optional
+when needed. Suite discovery uses all roots of the selected registration,
+regardless of the initial root selector. Missing roots contribute no files;
+project tests use `test_*.rb`, drafts use `*.rb`, and Python uses `test_*.py`.
+Each discovered file is authorized before execution. The optional
 `timeout_seconds` is per file (default 120 s; 300 s for suite scope).
 
 Ruby tests run in a fresh Ruby process loading the owning checkout's
@@ -170,9 +176,11 @@ Ruby tests run in a fresh Ruby process loading the owning checkout's
 creating `__pycache__`.
 
 Per-file results report exit status, classification (`clean_pass`,
-`assertion_failure`, `load_error`, `timeout`), test and assertion counts,
+`assertion_failure`, `load_error`, `execution_error`, `no_tests`,
+`signaled`, `timeout`), test and assertion counts,
 captured output, and separate `passed` and `ran` booleans. Zero discovered
-test files is an error, not a passing empty suite.
+test files is an error, not a passing empty suite. A file with zero tests
+is not a pass.
 
 See [Testing.md](../developer/Testing.md) for the runner's mechanics.
 
@@ -394,6 +402,10 @@ To wire the promoted task, use Workspace on the actual loader file. There
 is no separate path kind for loader edits or ordinary helper files.
 
 ## Lifecycle
+
+Choose the checks that establish the requested deliverable. A working LiveWorkflow
+draft need not be promoted; promotion is a packaging decision, not a
+prerequisite for native consumption. See [Native authoring](NativeAuthoring.md).
 
 1. Use `path_write` to create the draft at `tmp`.
 2. Use `path_validate` to check its shape.

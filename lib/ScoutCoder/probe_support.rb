@@ -36,6 +36,7 @@
 require 'fileutils'
 require 'open3'
 require 'rbconfig'
+require_relative 'native_child'
 
 module ScoutCoder
   module ProbeSupport
@@ -58,12 +59,13 @@ module ScoutCoder
       #   'kind' 'op' 'path' 'timeout_seconds' 'runner'
       #   'workflow_loaded'  -> the checkout whose workflow.rb the child
       #                         preloaded (anchor contract)
-      #   'exit_class'       -> 'completed' | 'raised' | 'timeout'
+      #   'exit_class'       -> 'completed' | 'raised' | 'load_error' | 'timeout'
       #   'exit_status'      -> Integer or nil (timeout)
       #   'duration_seconds' -> Float
       #   'stdout' 'stderr'  -> captured streams
       # ------------------------------------------------------------------
       def run_for_agent(agent, target, args)
+        raise ParameterException, "probe does not exist: #{target}" unless File.file?(target.to_s)
         timeout = normalize_timeout(args['timeout_seconds'])
         saved_kind = Thread.current[:scoutcoder_probe_kind]
         Thread.current[:scoutcoder_probe_kind] =
@@ -81,17 +83,24 @@ module ScoutCoder
       end
 
       def run_for_agent_with_kind(agent, target, args, timeout)
+        location, path = probe_address(agent, target, args)
         checkout = child_checkout_for(target, agent)
 
-        loader = '$LOAD_PATH.unshift(File.expand_path("lib", Dir.pwd)); require "./workflow"; load ARGV.fetch(0)'
-
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        out, err, status, timed_out = run_child(target.to_s, loader, checkout, timeout.to_i)
+        out, err, status, timed_out, load_stage, phase = NativeChild.run_workflow_file(target.to_s, checkout: checkout, timeout_seconds: timeout.to_i)
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
         exit_class =
-          if timed_out || status.nil?
+          if timed_out
             'timeout'
+          elsif status.nil?
+            'execution_error'
+          elsif status.signaled?
+            'signaled'
+          elsif load_stage != 'workflow_loaded'
+            'load_error'
+          elsif !%w[artifact_load_started artifact_returned].include?(phase)
+            'execution_error'
           elsif status.success?
             'completed'
           else
@@ -99,9 +108,15 @@ module ScoutCoder
           end
 
         {'kind' => 'probe', 'op' => 'run',
-         'path' => File.basename(target.to_s, '.rb'),
+         'path' => path, 'location' => location,
+         'registered_kind' => Thread.current[:scoutcoder_probe_kind],
          'target' => target.to_s,
          'workflow_loaded' => checkout.to_s,
+         'workflow_load_status' => load_stage,
+         'artifact_load_status' => phase,
+         'executed' => %w[artifact_load_started artifact_returned].include?(phase),
+         'execution_environment' => 'trusted_native_child',
+         'signal' => status&.termsig,
          'timeout_seconds' => timeout,
          'exit_class' => exit_class,
          'exit_status' => status ? status.exitstatus : nil,
@@ -115,7 +130,7 @@ module ScoutCoder
         # Failure normalization: a runner-side infrastructure error is a
         # Scout parameter error, never a raw exception through the tool
         # wrapper (round-12 surprise 3).
-        raise ParameterException, "path_run failed: #{e.class}: #{e.message}"
+        raise ParameterException, "path_run failed: #{e.class}: #{NativeChild.concise_error(e.message)}"
       end
 
       # Syntax gate: AST-only parse, never executes. Returns the message
@@ -132,7 +147,7 @@ module ScoutCoder
       def normalize_timeout(value)
         return PROBE_TIMEOUT if value.nil?
         n = begin
-          Integer(value)
+          Integer(value).tap { |integer| raise ArgumentError if value.is_a?(Numeric) && value != integer }
         rescue ArgumentError, TypeError
           nil
         end
@@ -156,8 +171,8 @@ module ScoutCoder
       # ------------------------------------------------------------------
       def dispatch(agent, target, args)
         source = args['source']
-        if source && !source.to_s.empty?
-          path = File.basename(target.to_s, '.rb')
+        unless source.nil?
+          location, path = probe_address(agent, target, args)
           # The dispatched-kind thread-local is set by the operation
           # wrapper BEFORE dispatch; args['kind'] is absent there (the
           # engine's installed callable deletes it), present only on the
@@ -170,16 +185,28 @@ module ScoutCoder
           kind = (Thread.current[:scoutcoder_probe_kind] ||
                   args['kind'] ||
                   kind_for_target(agent, target)).to_s
-          kind = 'probe' unless agent.respond_to?(:path_kind_definition) &&
-                               (agent.path_kind_definition(kind) rescue nil)
-          write_and_run(agent, path, 'tmp', source, args.merge('kind' => kind))
+          agent.path_kind_definition(kind)
+          write_and_run(agent, path, location, source, args.merge('kind' => kind), target: target)
         else
-          execution = run_for_agent(agent, target, args)
-          # Path-only re-run: same independent-outcome shape as a
-          # write-and-run (saved/syntax not applicable; the file already
-          # exists and was syntax-gated at write time).
-          execution.merge('executed' => execution['exit_class'] != 'timeout')
+          # A saved probe may have been edited since its last run.
+          # Check the actual source before loading the owner.
+          normalize_timeout(args['timeout_seconds'])
+          raise ParameterException, "probe does not exist: #{target}" unless File.file?(target.to_s)
+          location, path = probe_address(agent, target, args)
+          source = File.read(target.to_s)
+          error = source.strip.empty? ? 'probe source must be non-empty' : syntax_error_in(source)
+          if error
+            return {'kind' => 'probe', 'op' => 'run', 'path' => path, 'location' => location,
+                    'target' => target.to_s, 'syntax_ok' => false, 'syntax_error' => error,
+                    'executed' => false, 'exit_class' => 'skipped_syntax_error',
+                    'stdout' => '', 'stderr' => '', 'exit_status' => nil}
+          end
+          run_for_agent(agent, target, args).merge('syntax_ok' => true)
         end
+      rescue ParameterException
+        raise
+      rescue SystemCallError, IOError => error
+        raise ParameterException, "path_run failed: #{error.class}: #{NativeChild.concise_error(error.message)}"
       end
 
       # ------------------------------------------------------------------
@@ -199,34 +226,54 @@ module ScoutCoder
       def dispatched_kind(agent, args)
         candidate = (Thread.current[:scoutcoder_probe_kind] ||
                      args['kind'] || 'probe').to_s
-        return candidate if agent.respond_to?(:path_kind_definition) &&
-                            (agent.path_kind_definition(candidate) rescue nil)
-        'probe'
+        agent.path_kind_definition(candidate)
+        candidate
       end
 
       # The engine strips 'kind' from args before invoking a :full custom
       # handler, so the thread-local above is the only channel that names
       # the DISPATCHED kind there. When it is unset AND args carries no
       # 'kind' (task surface on a real agent), derive the kind from the
-      # resolved target's containing pinned root — first registered kind
-      # wins, so the production 'probe' registration precedes any later
-      # sandbox copy.
+      # resolved target's containing pinned root. Ambiguous registrations
+      # are rejected instead of selecting the first (possibly wrong) grant.
       def kind_for_target(agent, target)
         return 'probe' unless agent.respond_to?(:path_kind_registry)
-        agent.path_kind_registry.keys.find do |candidate|
-          roots = (agent.path_kind_definition(candidate).fetch('roots', {}) rescue nil)
-          next false if roots.nil?
-          root = roots['tmp']
-          next false if root.nil?
-          root = root.to_s.start_with?('/') ? root.to_s : root.find(:current).to_s
-          target.to_s.start_with?(root + '/')
-        end || 'probe'
+        absolute = File.expand_path(target.to_s)
+        candidates = agent.path_kind_registry.keys.select do |candidate|
+          definition = agent.path_kind_definition(candidate)
+          next false unless definition.dig('operations', 'path_run') && definition['locations'] == ['tmp']
+          root = definition.fetch('roots').fetch('tmp')
+          absolute.start_with?(File.expand_path(root.to_s) + File::SEPARATOR)
+        end
+        unless candidates.length == 1
+          raise ParameterException, "path_run: cannot identify a unique probe registration for #{target} (#{candidates.length} matches)"
+        end
+        candidates.first
       end
 
-      def write_and_run(agent, path, location, source, args)
-        timeout = normalize_timeout(args['timeout_seconds'])
+      def probe_address(agent, target, args)
+        kind = (Thread.current[:scoutcoder_probe_kind] || args['kind'] || kind_for_target(agent, target)).to_s
+        definition = agent.path_kind_definition(kind)
+        location = (args['location'] || definition.fetch('default_location')).to_s
+        root = definition.fetch('roots').fetch(location)
+        root = root.to_s.start_with?('/') ? root.to_s : Path.setup(root.to_s).find(:current).to_s
+        prefix = File.expand_path(root) + File::SEPARATOR
+        absolute = File.expand_path(target.to_s)
+        unless absolute.start_with?(prefix)
+          raise ParameterException, "probe target is outside the registered #{location} root: #{target}"
+        end
+        [location, absolute.delete_prefix(prefix).delete_suffix('.rb')]
+      end
 
-        target = agent.resolve_path(dispatched_kind(agent, args), path, location)
+      def write_and_run(agent, path, location, source, args, target: nil)
+        normalize_timeout(args['timeout_seconds'])
+        raise ParameterException, 'probe source must be non-empty' if source.to_s.strip.empty?
+
+        kind = dispatched_kind(agent, args)
+        target ||= agent.resolve_path(kind, path, location)
+        # The custom operation was authorized for reading; creating or
+        # overwriting source additionally requires write authorization.
+        agent.path_authorize!(kind, target, location, mode: :write)
 
         FileUtils.mkdir_p(File.dirname(target.to_s))
         File.write(target.to_s, source)
@@ -235,7 +282,7 @@ module ScoutCoder
         syntax = syntax_error_in(source)
         if syntax
           return {'kind' => 'probe', 'op' => 'run', 'path' => path,
-                  'location' => location}.merge(saved)
+                  'location' => location, 'registered_kind' => kind}.merge(saved)
                      .merge('syntax_ok' => false, 'syntax_error' => syntax,
                             'executed' => false,
                             'execution' => {'exit_class' => 'skipped_syntax_error',
@@ -245,12 +292,12 @@ module ScoutCoder
 
         execution = run_for_agent(agent, target, args)
         {'kind' => 'probe', 'op' => 'run', 'path' => path,
-         'location' => location}.merge(saved)
-            .merge('syntax_ok' => true, 'executed' => true, 'execution' => execution)
+         'location' => location, 'registered_kind' => kind}.merge(saved)
+            .merge('syntax_ok' => true, 'executed' => execution['executed'], 'execution' => execution)
       rescue ParameterException
         raise
       rescue StandardError => e
-        raise ParameterException, "path_run failed: #{e.class}: #{e.message}"
+        raise ParameterException, "path_run failed: #{e.class}: #{NativeChild.concise_error(e.message)}"
       end
 
       private
@@ -261,7 +308,7 @@ module ScoutCoder
       def child_checkout_for(target, agent, resolve_kind = nil)
         resolve_kind = dispatched_kind(agent, 'kind' => resolve_kind) if resolve_kind
         pinned = agent.respond_to?(:path_kind_definition) ?
-                   (agent.path_kind_definition(resolve_kind || 'probe') rescue nil) : nil
+                   (agent.path_kind_definition(resolve_kind || Thread.current[:scoutcoder_probe_kind] || 'probe') rescue nil) : nil
         pinned_root = pinned.is_a?(Hash) && pinned['roots'].is_a?(Hash) ?
                         pinned['roots']['tmp'] : nil
         # A probe kind copy may carry an explicit project_root (the smoke
@@ -277,69 +324,6 @@ module ScoutCoder
         end
       end
 
-      # Fresh child, process-group + TERM/grace/KILL (the
-      # TestFileSupport.run_child discipline, restated for the probe
-      # runner because the loader line differs).
-      def run_child(file, loader, checkout, timeout_seconds)
-        out_r, out_w = IO.pipe
-        err_r, err_w = IO.pipe
-        pid = Process.spawn(RbConfig.ruby, '-e', loader, file.to_s,
-                            chdir: checkout.to_s, out: out_w, err: err_w,
-                            pgroup: true)
-        out_w.close
-        err_w.close
-
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_seconds
-        status = nil
-        timed_out = false
-        loop do
-          _, status = Process.waitpid2(pid, Process::WNOHANG)
-          break if status
-
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            timed_out = true
-            status = term_group(pid)
-            status = reap(pid) if status.nil?
-            break
-          end
-          sleep 0.1
-        end
-
-        out = Thread.new { out_r.read }.value
-        err = Thread.new { err_r.read }.value
-        out_r.close
-        err_r.close
-
-        [out, err, status, timed_out]
-      end
-
-      def term_group(pid)
-        begin
-          Process.kill('TERM', -pid)
-        rescue Errno::ESRCH, Errno::EPERM
-          nil
-        end
-        grace_end = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TERM_GRACE
-        loop do
-          _, status = Process.waitpid2(pid, Process::WNOHANG)
-          return status if status
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > grace_end
-            begin
-              Process.kill('KILL', -pid)
-            rescue Errno::ESRCH, Errno::EPERM
-              nil
-            end
-            return nil
-          end
-          sleep 0.1
-        end
-      end
-
-      def reap(pid)
-        Process.waitpid2(pid).last
-      rescue Errno::ECHILD, Errno::ESRCH
-        nil
-      end
     end
   end
 end

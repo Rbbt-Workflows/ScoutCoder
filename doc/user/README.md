@@ -5,6 +5,11 @@ functionality within Scout workflows. Developer internals, layout and engine
 registration live in [doc/developer/](../developer/README.md); the task
 reference is in the repository [README.md](../../README.md).
 
+## Start here
+
+[Native authoring quick reference](NativeAuthoring.md) is the shortest route
+from an existing capability or computation to a verified Scout extension.
+
 ## Exploring and extending workflows
 
 ScoutCoder operates from the project checkout that owns the workflow.

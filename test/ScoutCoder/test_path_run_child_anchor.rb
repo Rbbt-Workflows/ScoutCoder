@@ -2,6 +2,7 @@ require File.expand_path(__FILE__).sub(%r(/test/.*), '/test/test_helper.rb')
 
 require 'fileutils'
 require 'tmpdir'
+require 'json'
 
 # ---------------------------------------------------------------------------
 # Anchor contract for path_run children (round: path-kinds contract fixes;
@@ -116,6 +117,35 @@ class TestRunTestChildAnchor < Test::Unit::TestCase
     assert_match("PROBE PWD=#{@foreign}", r['stdout'].to_s)
     assert_match("PROBE workflow_constant=\"constant\"", r['stdout'].to_s)
     assert_match("PROBE entity_constant=\"constant\"", r['stdout'].to_s)
+  end
+
+  def test_public_probe_dispatch_uses_foreign_owner_loader
+    property = File.join(@foreign, 'share', 'entity_properties', FOREIGN_ENTITY)
+    FileUtils.mkdir_p(property)
+    File.write(File.join(property, 'label.rb'), <<~RUBY)
+      module #{FOREIGN_ENTITY}
+        property :label => :single do
+          "Widget \#{self}"
+        end
+      end
+    RUBY
+    agent = LLM::Agent.new
+    definition = ScoutCoder::PATH_KIND_PROBE_DEFINITION.dup
+    definition['roots'] = {'tmp' => Path.setup(File.join(@foreign, 'share', 'probes'))}
+    definition.delete('project_root')
+    agent.register_path_kind('probe', definition)
+    source = <<~RUBY
+      widget = Entity.prepare_entity('A', #{FOREIGN_ENTITY})
+      raise "unexpected label" unless widget.label == 'Widget A'
+      puts 'foreign property assertion passed'
+    RUBY
+    raw = agent.other_options[:tools]['path_run'].first.call('path_run',
+      {'kind' => 'probe', 'path' => 'foreign_dispatch', 'source' => source})
+    receipt = raw.is_a?(Hash) ? raw : JSON.parse(raw)
+    assert_equal true, receipt['executed'], receipt.inspect
+    assert_equal 'completed', receipt['execution']['exit_class'], receipt.inspect
+    assert_equal @foreign, receipt['execution']['workflow_loaded']
+    assert_match(/foreign property assertion passed/, receipt['execution']['stdout'])
   end
 
   def test_project_root_override_still_wins

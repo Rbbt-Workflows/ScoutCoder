@@ -13,6 +13,9 @@ current process directory (`PWD`), treated as the repository root.
 
 ## Contents
 
+- [Capability contracts](CapabilityContracts.md) — ownership, runtime,
+  evidence, live operations and delegation boundaries.
+
 - [Layout and documentation sources](Layout.md) — repository layout, the
   `share/` draft-loading convention, documentation-repo resolution order.
 - [LiveWorkflow and WorkflowReload](LiveWorkflow.md) — the live-draft load

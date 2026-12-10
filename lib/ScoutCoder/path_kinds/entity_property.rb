@@ -19,29 +19,14 @@ module ScoutCoder
     # -------------------------------------------------------------------
   PATH_KIND_ENTITY_PROPERTY_DEFINITION = {
       'description' =>
-        "Scout entity property files for #{target_workflow_name}, nested virtual paths " \
-        '<entity>/<property>.rb. Drafts live in share/entity_properties/<entity>/<property>.rb and are ' \
-        "loaded automatically by the OWNING workflow's LiveWorkflow share load (authoring surface). " \
-        "Promoted copies live in lib/#{target_workflow_name}/entity/<entity>/<property>.rb — a DISTINCT " \
-        'purpose: a promoted file is NOT loaded automatically. After promotion the next required ' \
-        "action is to include it in the OWNING workflow's loader using that workflow's established " \
-        "wiring convention (ScoutCoder's own workflow.rb explicit require_relative lines are the " \
-        'in-repo example), with the ENTITY wired before its dependent properties. When promoting ' \
-        'related definitions: defer intermediate reloads (defer_reload on each promote), promote the ' \
-        'entity first, wire the loader explicitly (entity before property), then reload exactly ' \
-        'once. promotion_status: succeeded means the move AND the reload succeeded in the promoting ' \
-        'process — it is NOT a fresh-process or downstream-consumer guarantee: a downstream consumer ' \
-        'must resolve and execute after reload in its own runtime. Verification levels differ: ' \
-        'path_validate is static analysis (no execution); path_smoke checks property registration ' \
-        'and accessors in a fresh child (no property-result execution); path_run executes in a fresh ' \
-        'child process under caller authority; the native debug_task may replay persisted jobs ' \
-        '(clean: true recomputes but is not a fresh OS process). Reload is root-scoped, ' \
-        'process-local cache invalidation — no cross-process propagation, no distributed ' \
-        'invalidator, no global Step updates. ' \
-        'Virtual paths are relative to the kind root and NESTED: <entity>/<property> ' \
-        'such as AGS::Gene/label or DemoWidget/palette (a ' \
-        'legacy snake_case segment such as demo_widget/tag_palette is accepted with a ' \
-        'warning), no .rb suffix and no physical prefix.',
+        "Entity properties for #{target_workflow_name}. Virtual paths are relative to the kind root and NESTED: " \
+        '<entity>/<property>, e.g. AGSTF/sign_profile; no .rb suffix or physical prefix. ' \
+        'Reopen the entity module and declare the property; the entity must load first. ' \
+        'LiveWorkflow loads share/entity_properties drafts; promoted lib files need explicit loader wiring. ' \
+        'path_smoke explicitly loads source and checks the accessor, not dispatch. ' \
+        'Native verification: path_run kind=probe with Entity.prepare_entity(id, Type).property; ' \
+        'Semantics is optional and a separate consumer. A paired test path is entity_property/AGSTF/sign_profile (no AGSTF. prefix). ' \
+        'Promotion is optional; defer reload for related moves. Reload is process-local; verify the intended consumer separately.',
 
       'extension' => 'rb',
       'locations' => ['tmp', 'project'],
@@ -119,8 +104,8 @@ module ScoutCoder
       end,
 
       # -----------------------------------------------------------------
-      # smoke (round 9 contract): the property is registered on the entity
-      # module AND a real dispatch on a synthetic entity does not raise.
+      # smoke: the property is registered on the entity
+      # module and the accessor resolves; no dispatch is attempted.
       # -----------------------------------------------------------------
       'smoke' => lambda do |agent, path, location, args|
         resolve_kind = args['kind'] || 'entity_property'
@@ -187,20 +172,25 @@ module ScoutCoder
           puts "SMOKE_OK stage=\#{stage} entity=\#{module_name} property=\#{property} dispatched=false"
         RUBY
 
-        out, err, status = Open3.capture3(RbConfig.ruby, '-e', script,
-                                          chdir: root_dir)
-        if status.success?
+        out, err, status, timed_out = ScoutCoder::NativeChild.run(RbConfig.ruby, '-e', script, chdir: root_dir)
+        if timed_out
+          raise ParameterException, "smoke: entity_property '#{path}' failed at stage=timeout (120 seconds)"
+        end
+        if status&.success? && out.lines.any? { |line| line.start_with?('SMOKE_OK ') }
           {'ok' => true, 'kind' => 'entity_property', 'op' => 'smoke',
            'path' => path, 'location' => location,
            'entity' => entity, 'property' => property, 'module' => module_name,
            'stage' => 'resolve', 'dispatched' => false,
            'exit_status' => status.exitstatus,
+           'execution_environment' => 'trusted_native_child',
+           'verification_scope' => 'explicit_source_load',
+           'checkout_root' => root_dir.to_s,
            'stdout' => out, 'stderr' => err}
         else
           detail = (out + err).lines.collect(&:strip).reject(&:empty?)
           msg = detail.grep(/smoke: failed at stage=/).last || detail.last || ''
           raise ParameterException,
-                "smoke: entity_property '#{path}' (#{module_name}.#{property}) failed (exit #{status.exitstatus}): #{msg[0, 300]}"
+                "smoke: entity_property '#{path}' (#{module_name}.#{property}) failed (exit #{status&.exitstatus}): #{msg[0, 300]}"
         end
       end,
 

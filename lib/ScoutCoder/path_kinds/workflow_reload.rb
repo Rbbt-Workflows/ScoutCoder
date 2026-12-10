@@ -1,3 +1,5 @@
+require_relative '../native_child'
+
 # Workflow-level reload helper (reload build, step 2).
 #
 # CONTRACT (pinned by the step-1 evidence probe — tmp/notes/reload-probe.md,
@@ -232,14 +234,17 @@ module ScoutCoder
          'entrypoint' => entrypoint,
          'purged' => purged,
          'workflow' => workflow,
-         'reload' => reload_mode}
+         'reload' => reload_mode,
+         'scope' => 'current_process',
+         'job_cache_invalidated' => false,
+         'tool_schemas_rebuilt' => false}
       rescue ParameterException
         raise
       rescue StandardError, ScriptError => e
         # Never leak a raw exception through the callers this will hang off
         # (engine hooks surface non-Scout failures poorly — round-12
         # surprise 3); a reload failure is a parameter-class error.
-        raise ParameterException, "WorkflowReload.reload_workflow! failed: #{e.class}: #{e.message}"
+        raise ParameterException, "WorkflowReload.reload_workflow! failed: #{e.class}: #{ScoutCoder::NativeChild.concise_error(e.message)}"
       end
 
       # Non-mutating twin of the purge: which feature entries WOULD be

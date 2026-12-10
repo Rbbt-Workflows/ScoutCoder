@@ -2,12 +2,27 @@
 module ScoutCoder
 
   input :root, :string, 'Workflow checkout root (a directory containing workflow.rb); defaults to the current repo', 'current', nofile: true
-  task :reload_workflow => :json do |root|
+  input :full_report, :boolean, 'Include the complete purged-feature inventory (the purged array) in the receipt; the default receipt reports the purge count only', false, nofile: true
+  task :reload_workflow => :json do |root, full_report|
     begin
-      root = Scout.root.find if root.nil? || root.to_s.empty? || root.to_s == 'current'
+      if root.nil? || root.to_s.empty? || root.to_s == 'current'
+        root = ScoutCoder::EntityDefinitionSupport.current_checkout_root
+        raise ParameterException, 'No owning workflow.rb found from the current working directory; pass the checkout root explicitly' unless root
+      end
       report = ScoutCoder::WorkflowReload.reload_workflow!(root: root)
       # The module object is not JSON-serializable; name it for the report.
       report['workflow'] = report['workflow'].name
+      # Presentation-level compaction only (v3 consolidation, B2): the
+      # helper's contract is unchanged — WorkflowReload.reload_workflow!
+      # still returns the full `purged` array, and PROMOTION_POST_MOVE keeps
+      # summarizing it as a count. This agent-facing receipt carries the
+      # count by default (a large checkout purges dozens of feature entries,
+      # which previously dominated the receipt size) and includes the full
+      # inventory only on explicit request. Reload behaviour, job-cache
+      # invalidation semantics and tool-schema effects are NOT changed here.
+      purged = report.delete('purged')
+      report['purged_count'] = purged.length
+      report['purged'] = purged if full_report
       report
     rescue ParameterException
       raise

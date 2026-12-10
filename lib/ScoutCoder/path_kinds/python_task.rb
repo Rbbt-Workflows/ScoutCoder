@@ -268,20 +268,25 @@ module ScoutCoder
         # PYTHONDONTWRITEBYTECODE: the metadata runner must never leave a
         # __pycache__ beside the draft (asserted by the probes/tests).
         env = { 'PYTHONDONTWRITEBYTECODE' => '1' }
-        out, err, status = Open3.capture3(env, RbConfig.ruby, '-e', script,
-                                          chdir: root_dir)
-        if status.success?
+        out, err, status, timed_out = ScoutCoder::NativeChild.run(RbConfig.ruby, '-e', script, chdir: root_dir, env: env)
+        if timed_out
+          raise ParameterException, "smoke: python_task '#{path}' failed at stage=timeout (120 seconds)"
+        end
+        if status&.success? && out.lines.any? { |line| line.start_with?('SMOKE_OK ') }
           {'ok' => true, 'kind' => 'python_task', 'op' => 'smoke',
            'path' => path, 'location' => location, 'task' => name,
            'stage' => 'construct', 'executed' => false,
            'exit_status' => status.exitstatus,
+           'execution_environment' => 'trusted_native_child',
+           'verification_scope' => 'explicit_source_load',
+           'checkout_root' => root_dir.to_s,
            'stdout' => out, 'stderr' => err}
         else
           fail_line = (out.lines + err.lines).collect(&:strip).reverse.find do |line|
             line.start_with?('SMOKE_FAIL')
           end
-          detail = fail_line ? "failed at #{fail_line.sub('SMOKE_FAIL ', '')}" :
-                               "failed with exit #{status.exitstatus}: #{(out + err).strip[0, 300]}"
+          detail = fail_line ? "failed at #{ScoutCoder::NativeChild.concise_error(fail_line.sub('SMOKE_FAIL ', ''))}" :
+                               "failed with exit #{status&.exitstatus}: #{(out + err).strip[0, 300]}"
           raise ParameterException,
                 "smoke: python_task '#{path}' (task #{name}) #{detail}"
         end
