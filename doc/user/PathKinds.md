@@ -308,7 +308,7 @@ There are three separate operations:
 
 | Operation | Effect |
 |---|---|
-| `reload_workflow` | Updates loaded definitions in the executing runtime. |
+| `reload_workflow` | Updates loaded definitions and clears memoized Step construction in the executing runtime; existing Step references are not rewritten. |
 | Tool preparation | Constructs callable tools and input schemas from the agent's tooling declarations and loaded workflows. |
 | Job refresh | Recomputes persisted computational results instead of reusing the cache. |
 
@@ -317,7 +317,11 @@ changed capability works. Use a fresh-process test and a representative
 native invocation (`debug_task`) where appropriate. Report the owning checkout's absolute
 root, the task name or qualified entity type and property, and a small
 verified example. State whether the task was exported if it is intended as
-an agent tool. Do not claim availability in another agent's runtime solely
+an agent tool. The detailed `list_tasks` and `task_inputs` receipts include
+`declared_export` for the loaded workflow. Reloading reopens Ruby modules;
+it need not remove old declarations. Verify the intended export set in a
+fresh process, including any pre-existing exports that must be preserved.
+Do not claim availability in another agent's runtime solely
 on the basis of local verification.
 
 **As the consumer or coordinating agent:** after receiving the development

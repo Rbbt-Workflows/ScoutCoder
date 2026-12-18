@@ -1,3 +1,6 @@
+# The explicit reload tool is also available without the optional path kinds.
+require_relative '../path_kinds/workflow_reload'
+
 # Promoted task: documentation lives in README.md (## reload_workflow), not desc.
 module ScoutCoder
 

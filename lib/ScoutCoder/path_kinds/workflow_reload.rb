@@ -217,17 +217,24 @@ module ScoutCoder
           # so a plain require re-executes it — the canonical full reload.
           require entrypoint
           reload_mode = 'required'
-          # ScoutCoder: require_workflow's `silent: true` deletes the
-          # workflow-name from Workflow.workflows before re-registering;
-          # keep it — it prevents a duplicate entry per reload and prints
-          # nothing in this environment either way (verified), while the
-          # re-registration that immediately follows restores membership.
+          # Keep the existing workflow registry while resolving the target.
           workflow = Workflow.require_workflow(entrypoint, silent: true)
         else
-          # ScoutCoder: same silent rationale as the branch above — see
-          # the comment there and the README "Reload semantics" block.
+          # Re-evaluate the entrypoint while preserving existing registrations.
           workflow = Workflow.require_workflow(entrypoint, silent: true, update: true)
         end
+
+        # A silent load restores the pre-load registry. On first load the
+        # target did not exist in that registry, so register the returned
+        # workflow explicitly. Existing registrations remain undisturbed.
+        Workflow.workflows << workflow unless Workflow.workflows.include?(workflow)
+
+        # Job memoization keys use the workflow name, task, ID and inputs,
+        # not the Task definition. A re-resolved job can otherwise keep the
+        # old block (including via another workflow's dependency graph).
+        # Clear only the process-local Step construction cache, not files,
+        # job results or already-held Step references.
+        Workflow.job_cache.clear
 
         {'ok' => true,
          'root' => root_real,
@@ -237,6 +244,7 @@ module ScoutCoder
          'reload' => reload_mode,
          'scope' => 'current_process',
          'job_cache_invalidated' => false,
+         'step_cache_invalidated' => true,
          'tool_schemas_rebuilt' => false}
       rescue ParameterException
         raise

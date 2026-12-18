@@ -180,10 +180,12 @@ module ScoutCoder
     if compact
       pairs.collect { |name, _task| name.to_s }
     else
+      exported = wf.all_exports.map(&:to_s)
       pairs.map do |name, definition|
         dependencies = task_dependency_metadata(definition)
         { name: name.to_s, description: definition.description.to_s,
           type: definition.type.to_s,
+          declared_export: exported.include?(name.to_s),
           inputs: (definition.inputs || []).map { |input| describe_task_input(input) },
           source: task_source_location(definition),
           dependencies: {
@@ -201,6 +203,7 @@ module ScoutCoder
     wf, definition = managed_task(workflow, task)
     { workflow: wf.to_s, task: task.to_s, description: definition.description.to_s,
       result_type: definition.type.to_s,
+      declared_export: wf.all_exports.any? { |name| name.to_s == task.to_s },
       direct_inputs: (definition.inputs || []).map { |input| describe_task_input(input) },
       recursive_inputs: (definition.recursive_inputs || []).map { |input| describe_task_input(input) } }
   end

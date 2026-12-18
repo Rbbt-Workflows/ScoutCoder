@@ -19,7 +19,7 @@ module ScoutCoder
         begin
           gem = Gem::Specification.find_by_name(repo)
           Path.setup gem.full_gem_path
-        rescue
+        rescue Exception
           nil
         end
       end
@@ -172,7 +172,11 @@ with no extra commentary.
   input :workflow, :string, 'Workflow for which to return documentation', nil, nofile: true
   extension 'md'
   task :help_workflow => :text do |workflow|
-    wf = Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false'){ Workflow.require_workflow workflow }
+    wf = begin
+           Misc.with_env('SCOUT_WORKFLOW_AUTOINSTALL', 'false'){ Workflow.require_workflow workflow }
+         rescue
+           raise ParameterException, "Workflow #{workflow} could not be loaded"
+         end
     wf.documentation_markdown
   end
 

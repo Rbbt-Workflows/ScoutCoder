@@ -164,17 +164,22 @@ is dropped and the entry is written here. Promotion loop:
 List tasks declared by a workflow
 
 Inputs: `workflow` (required string). Returns the sorted tasks with each
-one's name, description, result type, directly declared inputs, source
-location and a dependency summary (static declarations plus whether a
-dynamic block is present, without expanding it). Use `task_inputs` for
+one's name, description, result type, whether it has a declared export
+(`declared_export`), directly declared inputs, source location and a dependency
+summary (static declarations plus whether a dynamic block is present, without
+expanding it). Use `task_inputs` for
 dependency-propagated inputs and `task_dependencies` for the detail.
+`declared_export` reflects the loaded workflow's explicit export declarations;
+it is not a guarantee of tool availability in a particular agent. Verify
+preservation or removal of exports with a fresh-process check, not only
+against a reloaded Ruby module.
 
 ## task_inputs
 Inspect direct and recursive inputs for one workflow task
 
 Inputs: `workflow` and `task` (required strings). Returns the task
-description and result type, plus `direct_inputs` and `recursive_inputs`
-(each entry: name, type, description, default, required); the task is not
+description, result type and `declared_export`, plus `direct_inputs` and
+`recursive_inputs` (each entry: name, type, description, default, required); the task is not
 executed. Note that recursive inputs are exactly what agent-exposed workflow
 tools present (the tool schema is built from `rec_inputs(name).uniq`), and
 re-declaring a dependency input on the parent is free. Propagation detail:
@@ -253,13 +258,13 @@ Reload a workflow to make newly created or modified tasks, entities, and propert
 
 After promoting Ruby tasks, entities, or properties, finish wiring the project loader and reload the checkout containing the edited `workflow.rb`. A single promotion's automatic reload precedes any subsequent wiring edits. Related promotions can use `defer_reload: true` and share one post-wiring reload.
 
-Pass the absolute checkout directory as `root`. The helper purges cached Ruby features under that root and re-evaluates its entrypoint. The default receipt is compact and bounded: it returns `ok`, `root`, `entrypoint`, `purged_count`, `scope` (`current_process`), `job_cache_invalidated` (`false`), `tool_schemas_rebuilt` (`false`), `workflow`, and `reload`. Pass `full_report: true` to also restore the complete `purged` inventory.
+Pass the absolute checkout directory as `root`. The helper purges cached Ruby features under that root and re-evaluates its entrypoint. The default receipt is compact and bounded: it returns `ok`, `root`, `entrypoint`, `purged_count`, `scope` (`current_process`), `job_cache_invalidated` (`false`, persisted results), `step_cache_invalidated` (`true`, in-memory Steps), `tool_schemas_rebuilt` (`false`), `workflow`, and `reload`. Pass `full_report: true` to also restore the complete `purged` inventory.
 
 Delegated agents execute in isolated processes. Changes to workflow source files are shared, but loaded definitions are process-local. Reloading a workflow in a delegated ScoutCoder conversation does not update the requesting agent's runtime. Agents consuming newly developed capabilities should invoke `reload_workflow` themselves.
 
 Reloading makes entity definitions and properties available through Semantics without requiring changes to its tool definitions. Newly exported tasks, however, become callable tools only when the agent's tooling is reconstructed. Subsequent delegations inherit the updated runtime and can discover the new tasks when their tooling is prepared, provided the workflow is exposed to them.
 
-Reloading does not invalidate persisted computational results. Use the appropriate job refresh mechanism when results need to be recomputed.
+Reloading clears the process-local memoization of newly resolved Steps, including dependency graphs, without deleting persisted computational results. Already-held Step references are not rewritten. Use the appropriate job refresh mechanism when results need to be recomputed.
 
 [Exact arguments, receipt fields and consumer checks](doc/user/PathKinds.md#force-the-reload-and-verify-consumer-access)
 
