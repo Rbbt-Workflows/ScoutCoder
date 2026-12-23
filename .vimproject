@@ -5,27 +5,28 @@ ScoutCoder=/$PWD filter="*.rb *.md *.rake Rakefile *.rdoc *.R *.sh *.js *.haml *
  chats=chats filter="*"{
   hareness_frictions
   suite3
+
+  agents
  }
  lib=lib {
-  scout=scout{
-   llm=llm{
-    text_edit.rb
-   }
-  }
   ScoutCoder=ScoutCoder{
-   helper_test_support.rb
+   native_child.rb
    path_kinds.rb
+   probe_support.rb
    python_task_support.rb
-   task_test_support.rb
    test_file_support.rb
    path_kinds=path_kinds{
     entity.rb
     entity_property.rb
+    probe.rb
+    python_task.rb
     support.rb
     task.rb
     test_file.rb
+    workflow_reload.rb
 			}
    tasks=tasks{
+    develop_agent.rb
     document_task.rb
     documentation.rb
     entity_tools.rb

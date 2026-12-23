@@ -2,7 +2,7 @@ ScoutCoder: coding agent for the Scout stack — documentation discovery and wor
 
 ScoutCoder is an AI-assisted Scout workflow for retrieving framework
 documentation and developing Scout workflows over a local repository
-checkout, with 16 registered tasks of its own, all of them agent-exposed
+checkout, with 17 registered tasks of its own, all of them agent-exposed
 through `LLM.workflow_tools`. The workflow being developed
 or explored is the one defined by the `workflow.rb` file in the current
 process directory (`PWD`), treated as the repository root; ScoutCoder
@@ -25,9 +25,10 @@ Its capabilities fall into two groups:
    debug tasks from installed workflows (`debug_task`); survey an
    installed workflow's task surface (`list_tasks`, with compact or
    prefix-filtered name listings, `task_inputs` for one task's declared
-   contract, `task_dependencies`, `task_code`); and inspect or document
-   the resulting jobs (`job_info`, `job_status`, `document_task`,
-   `reload_workflow`, `list_entities`).
+   contract, `task_dependencies`, `task_code`); develop a nested Agent under
+   `./Agent/<AgentName>` with a fresh ScoutCoder agent (`develop_agent`); and
+   inspect or document the resulting jobs (`job_info`, `job_status`,
+   `document_task`, `reload_workflow`, `list_entities`).
 
 Quick start:
 
@@ -283,4 +284,27 @@ Reusable two-set divergence operation: Jaccard, overlap coefficient, shared/A-on
 ## gene_set_catalog
 
 Catalog of every gene set in one annotation collection (goslim | msigdb_hallmark | cancerhallmarks_core | cancerhallmarks_integrated) — the discovery surface for the landscape phase: which programs exist before choosing one to query. One row per term (key TermID): TermName, Collection, BackgroundEligibleSize, CompleteSize (blank where honestly unavailable: cancerhallmarks collections), MembershipSource, AnnotationVersion (same pinning format as GeneSet/membership), Status (ok | partial_unavailable), and optionally the background-eligible Genes column (include_genes=true). Term ids use the same grammar as GeneSet entity ids and panel task set_ids, so a catalog row is directly queryable downstream. Sizes: 50 hallmark, 71 goslim, 10+10 cancerhallmarks terms. Output: Scout TSV `gene_set_catalog.tsv` in the job files dir. Read-only over frozen results. See `doc/user/phenotype-retrieval.md`.
+
+## develop_agent
+
+Launch a fresh ScoutCoder agent in `./Agent/<AgentName>` to develop that agent.
+
+Inputs: `agent_name` (CamelCase name for the Agent directory and workflow) and
+`prompt` (plain-text prompt for the new agent).
+
+When `./Agent/<AgentName>` does not exist, the task creates it and writes a
+`workflow.rb` that defines the `<AgentName>` workflow (extending `Workflow`,
+`LiveWorkflow` and `PythonWorkflow`). An existing Agent directory is never
+overwritten, so repeated calls continue development in place.
+
+The task then starts a new ScoutCoder agent in a separate process whose
+working directory is `Agent/<AgentName>` — a delegation with a directory
+change, so ScoutCoder tooling (path kinds, reload, Workspace) targets that
+checkout and Cortex accumulates knowledge there across executions. The
+child's final message is returned as the task result.
+
+An existing path that is not a directory, an existing directory lacking
+`workflow.rb`, an invalid `agent_name`, or a child failure raises a controlled
+error. The child timeout defaults to 3600 seconds and can be overridden with
+`SCOUTCODER_DEVELOP_AGENT_TIMEOUT`.
 
